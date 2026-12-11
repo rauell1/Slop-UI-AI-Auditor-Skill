@@ -1,0 +1,199 @@
+---
+name: slop-ui-ai-auditor
+description: >
+  Project-agnostic full-stack codebase auditor, security hardener,
+  performance/SEO reviewer, and domain-adaptive 21st-century UI/UX design
+  upgrader across any stack (web, frontend, backend/APIs/workers, mobile, or AI
+  pipelines). Use when asked to eliminate AI slop or broken fixes, audit and
+  harden APIs/auth/injection/XSS/CSRF/secrets/CORS/rate-limits/dependencies/AI
+  safety, improve Core Web Vitals/SEO, or read a project's README and brand
+  assets first to redesign weak interfaces into modern, industry-authentic
+  21st-century design systems with verified root-cause fixes.
+---
+
+# Slop, Security & Domain-Adaptive UI/UX Auditor
+
+Audit any repository end to end, close real security and API vulnerabilities,
+eliminate AI slop and half-wired fixes, read the project's `README.md` and brand
+tokens to actively upgrade weak interfaces into industry-authentic 21st-century
+design systems, check Core Web Vitals and SEO, and verify every change against
+the project's real toolchain.
+
+## Non-Negotiable Principles
+
+1. **Adapt to the repository and its business domain first.** Never assume a
+   single tech stack or force one generic UI template onto every project. Read
+   manifests, `README.md`, routes, and copy to understand both the engineering
+   stack AND the real industry (e.g. hospital, marketing agency, energy
+   platform, storefront, fintech, dev tool) before designing or editing.
+2. **Respect repository rules & existing brand identity.** Honor `AGENTS.md`,
+   `CLAUDE.md`, `GEMINI.md`, `CONTRIBUTING.md`, and `README.md`. When redesigning
+   UI, preserve existing logos and brand colors if present (harmonizing them
+   into clean 60-30-10 tokens); only synthesize a new domain-native palette when
+   no real brand system exists.
+3. **Progressive disclosure.** Run the deterministic pre-scan first, then load
+   only the reference playbooks relevant to the target repository:
+   - `references/ai-and-slop-audit.md` — dead/duplicate fixes, async boundaries,
+     and AI/LLM reliability.
+   - `references/security-and-api-audit.md` — APIs, auth, database queries,
+     uploads, external fetches, AI endpoints, and deployment configs.
+   - `references/ui-ux-audit.md` + `references/domain-design-blueprints.md` —
+     whenever web, desktop, or mobile UI exists.
+   - `references/performance-and-seo-audit.md` — Core Web Vitals, asset/bundle
+     hygiene, and SEO metadata on public web apps and sites.
+4. **Fix root causes cleanly.** Never paper over issues with duplicate files,
+   empty `catch {}` blocks, `as any` casts, wildcard CORS, or CSS `!important`
+   overrides. Trace all callers and tests when changing shared contracts.
+5. **Evidence over speculation.** Cite exact file paths, lines/symbols, observed
+   risks, and concrete fixes. Never claim a check passed without running it.
+
+---
+
+## Phase 1: Project, Domain & Attack-Surface Discovery
+
+Before auditing deeply or editing files, produce a concise **Discovery & Domain
+Brief**.
+
+### 1.1 Map Structure & Ignore Noise
+Walk the repository while skipping generated, vendored, and cache directories
+(plus any patterns listed in `.slopignore`):
+`node_modules`, `.git`, `dist`, `build`, `out`, `.next`, `.nuxt`, `.svelte-kit`,
+`.wrangler`, `.turbo`, `.vercel`, `coverage`, `venv`, `.venv`, `__pycache__`,
+`.pytest_cache`, `target`, `Pods`, `.gradle`, `vendor`.
+
+### 1.2 Read README, Project Rules, Manifests & Entry Points
+Inspect whichever exist at the root or workspace packages:
+- **Product & domain context:** `README.md`, product docs, `index.html` title/
+  meta, primary route labels, and existing logos/CSS brand tokens. Record the
+  **industry/domain**, **target audience**, **primary user journeys**, and
+  **existing brand colors/assets** (if any).
+- **Repo instructions & manifests:** `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`,
+  `package.json`, `tsconfig.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`,
+  `Makefile`, `Dockerfile`, `wrangler.toml`, `vercel.json`, `pubspec.yaml`.
+- **Trust boundaries & attack surfaces:** API/RPC handlers, auth middleware,
+  database queries, file upload/download paths, outbound URL fetchers, AI proxy
+  routes, and webhook handlers.
+
+### 1.3 Run Deterministic Pre-Scan (Local or CI)
+When Python 3 is available, run the zero-dependency pre-scanner from this skill
+folder against the target repository—it auto-detects stack, verify/audit
+commands, probable industry from `README.md`, and existing CSS brand colors:
+
+```bash
+python3 <skill-dir>/scripts/scan_slop.py <repo-root> --format markdown
+```
+
+For CI Pull Request gates, pass `--fail-on high` (or `critical`) and optional
+`--exclude <glob>` flags (`.slopignore` at repo root is loaded automatically).
+Treat pre-scan hits as **leads**—verify surrounding code before editing.
+
+---
+
+## Phase 2: AI Slop & Broken-Fix Hunt
+
+Read `references/ai-and-slop-audit.md` and audit three defect classes:
+1. **Half-wired or dead fixes:** Orphaned components/hooks/helpers, duplicate
+   `*V2` / `*_old` / `*_copy` modules, no-op event handlers (`() => {}`), mock
+   or placeholder data in live paths, and leftover `TODO`/`FIXME` stubs.
+2. **Async & AI integration reliability:** Missing timeouts/`AbortController`,
+   missing or unbounded retries, missing fallback/degraded modes, unvalidated
+   model/API JSON responses without runtime schemas (Zod/Valibot/Pydantic),
+   caller-vs-provider contract drift, and stale/deprecated model IDs.
+3. **Contract & caller integrity:** Swallowed exceptions, race conditions or
+   uncleaned streams/timers, weakened tests, and shared signature changes that
+   silently broke other modules.
+
+---
+
+## Phase 3: Full-Stack Security & API Hardening
+
+Read `references/security-and-api-audit.md` and trace every untrusted entry
+point across five attack surfaces:
+
+1. **Auth, access control & route protection:** Server-side session/token
+   verification on every protected route, resource-ownership (IDOR) checks,
+   server-enforced roles, safe password hashing, and no client-only auth gates.
+2. **Injection, XSS, CSRF & input validation:** Parameterized SQL/ORM queries,
+   NoSQL operator sanitization, zero untrusted shell/eval execution, path
+   confinement, SSRF host/IP validation, safe HTML/URL rendering, CSRF/Origin
+   checks on cookie mutations, and strict runtime schema validation on inputs.
+3. **Secrets, CORS, security headers & rate limiting:** Private secrets kept
+   strictly server-side (never `VITE_`/`NEXT_PUBLIC_` or hardcoded), no wildcard
+   CORS on authenticated routes, hardened security headers, and rate/body-size
+   limits on public and expensive routes.
+4. **AI safety & cost governance:** Prompt-injection separation between system
+   instructions and untrusted user/retrieved text, output sanitization before
+   DOM/tool execution, explicit token/length/budget caps, and server-side auth
+   on AI proxy endpoints.
+5. **Dependencies, supply chain & deployment configs:** Run native lockfile
+   audits (`bun audit`, `npm audit`, `pnpm audit`, `pip-audit`, `cargo audit`),
+   verify lockfile hygiene, ensure debug/dev modes and verbose stack traces are
+   disabled in production, and check container/worker least-privilege settings.
+
+---
+
+## Phase 4: Domain-Adaptive 21st-Century UI/UX, Performance & SEO
+
+Whenever frontend or mobile UI exists, read `references/ui-ux-audit.md`,
+`references/domain-design-blueprints.md`, and (for web apps/sites)
+`references/performance-and-seo-audit.md`:
+
+1. **Match the redesign to the project's domain:** Using the Phase 1 README &
+   Domain Brief, select the matching industry blueprint (Healthcare & Hospitals,
+   Marketing/Agencies/SaaS, Energy/Industrial/Climate Tech,
+   E-Commerce/FinTech/Hospitality, or Education/Government/Developer Tools).
+   Preserve existing brand assets/colors if present; otherwise apply a cohesive
+   domain-native palette and 2+1 typography pairing.
+2. **Elevate visual craft & remove slop:** Enforce clear typographic hierarchy
+   (`tabular-nums` for data, balanced headings), 60-30-10 color restraint,
+   single-elevation surfaces (no nested cards-in-cards, static pill soup, thick
+   left accent bars, or fake telemetry), and clean CSS without specificity wars.
+3. **Harden responsive layouts, async states, a11y & Web Vitals:** Eliminate
+   horizontal overflow (`360px`–`1440px`), enforce single-line controls, ensure
+   loading/empty/error/double-submit states, verify WCAG AA contrast and
+   keyboard focus, protect LCP/CLS/INP, optimize images/fonts, and verify page
+   titles, descriptions, OG tags, and semantic headings.
+
+---
+
+## Phase 5: Prioritized Fixes & Mandatory Verification
+
+### 5.1 Severity Rubric
+
+| Severity | Criteria |
+| :------- | :------- |
+| **Critical** | Exploitable security vulnerability (secret leak, auth bypass, SQL/command injection, XSS, SSRF, path traversal), data loss, or broken runtime/build. |
+| **High** | Missing API rate/input/CORS hardening, broken AI/API contract or missing timeout causing hangs, broken responsive layout blocking controls, double-submit corruption, or severe accessibility blocker. |
+| **Medium** | Half-wired dead code/duplicates, missing loading/empty states, domain-mismatched or dated UI/CSS bloat, Core Web Vitals/SEO regressions, stale model configs, or vulnerable dev dependencies. |
+| **Low** | Minor copy/alignment polish, small unused imports, or non-urgent refactors. |
+
+### 5.2 Execution Rules (Audit-Only vs. Fix & Redesign Mode)
+- **Audit-only requests:** Stop after delivering the Discovery & Domain Brief,
+  prioritized findings table, and concrete patch/redesign plan without editing.
+- **Default fix & upgrade mode:**
+  1. Remediate **Critical** and **High** security, API, and runtime bugs first.
+  2. Delete dead/duplicate AI slop after confirming zero live references.
+  3. Apply cohesive **domain-adaptive 21st-century UI/UX, performance & SEO
+     upgrades** using the project's existing styling stack (preserving real
+     brand assets).
+  4. Audit all callers and tests whenever a shared signature or schema changes.
+
+### 5.3 Mandatory Post-Edit Verification
+Re-run every real check discovered in Phase 1 in order:
+1. Typecheck (`tsc --noEmit`, `mypy`, `pyright`, `cargo check`)
+2. Lint (`eslint`, `ruff`, `clippy`)
+3. Dependency security audit (`bun audit`, `npm audit`, `pip-audit`, `cargo audit`)
+4. Unit / integration tests
+5. Production build
+
+### 5.4 Final Report Format
+Deliver a concise, plain-language report with four sections:
+1. **Discovery & Domain Brief:** Stack, detected industry/audience from
+   `README.md`, extracted brand colors/preservation posture, attack surfaces
+   mapped, and real verify commands found.
+2. **Prioritized Findings (Critical -> Low):** `[Severity]`, `file:line`,
+   `Root Cause`, `Fix / Upgrade Applied` (or `Recommended Fix`), and `Status`.
+3. **Security, Slop, Domain UI & Perf/SEO Upgrades Applied:** Clear summary of
+   hardened paths, removed slop, and domain-tailored visual/performance gains.
+4. **Verification Matrix:** Exact commands executed, pass/fail outcomes, and an
+   explicit **Verified vs. Unverified** breakdown.

@@ -1,0 +1,533 @@
+import { useState } from 'react';
+import { Check, Copy, Download, FileCode2, FileText } from 'lucide-react';
+import { SKILL_FILES, type SkillFile } from '../lib/skillBundle';
+import { triggerDownload } from '../lib/zip';
+
+interface FileExplorerViewProps {
+  selectedFileId: string;
+  onSelectFile: (id: string) => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+function renderInlineMarkdown(text: string) {
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('`') && part.endsWith('`')) {
+      return (
+        <code
+          key={idx}
+          className="px-1 py-0.5 text-[0.85em] bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded font-mono"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return (
+        <strong key={idx} className="font-semibold text-slate-900 dark:text-slate-100">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function MarkdownPreview({ content }: { content: string }) {
+  let body = content;
+  const frontmatter: Array<{ key: string; value: string }> = [];
+
+  if (content.startsWith('---\n')) {
+    const endIdx = content.indexOf('\n---\n', 4);
+    if (endIdx !== -1) {
+      const fmRaw = content.slice(4, endIdx);
+      body = content.slice(endIdx + 5).trimStart();
+      const nameMatch = fmRaw.match(/^name:\s*(.+)$/m);
+      const descMatch = fmRaw.match(/^description:\s*>\s*\n([\s\S]+)$/m);
+      if (nameMatch) {
+        frontmatter.push({ key: 'name', value: nameMatch[1].trim() });
+      }
+      if (descMatch) {
+        frontmatter.push({
+          key: 'description',
+          value: descMatch[1]
+            .split('\n')
+            .map((l) => l.trim())
+            .join(' '),
+        });
+      }
+    }
+  }
+
+  const lines = body.split('\n');
+  const blocks: Array<
+    | { type: 'h1' | 'h2' | 'h3'; text: string }
+    | { type: 'p'; text: string }
+    | { type: 'ul'; items: string[] }
+    | { type: 'ol'; items: string[] }
+    | { type: 'code'; lang: string; code: string }
+    | { type: 'table'; headers: string[]; rows: string[][] }
+    | { type: 'hr' }
+  > = [];
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    if (trimmed === '---') {
+      blocks.push({ type: 'hr' });
+      i += 1;
+      continue;
+    }
+
+    if (trimmed.startsWith('```')) {
+      const lang = trimmed.slice(3).trim();
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      i += 1;
+      blocks.push({ type: 'code', lang, code: codeLines.join('\n') });
+      continue;
+    }
+
+    if (trimmed.startsWith('# ')) {
+      blocks.push({ type: 'h1', text: trimmed.slice(2) });
+      i += 1;
+      continue;
+    }
+    if (trimmed.startsWith('## ')) {
+      blocks.push({ type: 'h2', text: trimmed.slice(3) });
+      i += 1;
+      continue;
+    }
+    if (trimmed.startsWith('### ')) {
+      blocks.push({ type: 'h3', text: trimmed.slice(4) });
+      i += 1;
+      continue;
+    }
+
+    if (trimmed.startsWith('|') && i + 1 < lines.length && lines[i + 1].trim().startsWith('| :')) {
+      const headers = trimmed
+        .split('|')
+        .slice(1, -1)
+        .map((c) => c.trim());
+      const rows: string[][] = [];
+      i += 2;
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        rows.push(
+          lines[i]
+            .trim()
+            .split('|')
+            .slice(1, -1)
+            .map((c) => c.trim()),
+        );
+        i += 1;
+      }
+      blocks.push({ type: 'table', headers, rows });
+      continue;
+    }
+
+    if (trimmed.startsWith('- ')) {
+      const items: string[] = [];
+      while (i < lines.length) {
+        const cur = lines[i];
+        const curTrim = cur.trim();
+        if (curTrim.startsWith('- ')) {
+          items.push(curTrim.replace(/^- (?:\[ \] )?/, ''));
+          i += 1;
+        } else if (cur.startsWith('  ') && curTrim.length > 0 && items.length > 0) {
+          items[items.length - 1] = `${items[items.length - 1]} ${curTrim}`;
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      blocks.push({ type: 'ul', items });
+      continue;
+    }
+
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length) {
+        const cur = lines[i];
+        const curTrim = cur.trim();
+        if (/^\d+\.\s+/.test(curTrim)) {
+          items.push(curTrim.replace(/^\d+\.\s+/, ''));
+          i += 1;
+        } else if (cur.startsWith('   ') && curTrim.length > 0 && items.length > 0) {
+          items[items.length - 1] = `${items[items.length - 1]} ${curTrim}`;
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      blocks.push({ type: 'ol', items });
+      continue;
+    }
+
+    const paraLines: string[] = [trimmed];
+    i += 1;
+    while (
+      i < lines.length &&
+      lines[i].trim() !== '' &&
+      !lines[i].trim().startsWith('#') &&
+      !lines[i].trim().startsWith('- ') &&
+      !lines[i].trim().startsWith('```') &&
+      !lines[i].trim().startsWith('|') &&
+      !/^\d+\.\s+/.test(lines[i].trim()) &&
+      lines[i].trim() !== '---'
+    ) {
+      paraLines.push(lines[i].trim());
+      i += 1;
+    }
+    blocks.push({ type: 'p', text: paraLines.join(' ') });
+  }
+
+  return (
+    <div className="space-y-5 max-w-3xl">
+      {frontmatter.length > 0 && (
+        <dl className="grid grid-cols-1 gap-3 pb-5 border-b border-slate-200 dark:border-slate-800 text-sm">
+          {frontmatter.map((entry) => (
+            <div key={entry.key} className="grid grid-cols-1 sm:grid-cols-[110px_1fr] gap-1 sm:gap-4">
+              <dt className="font-mono text-xs text-slate-500 dark:text-slate-400 pt-0.5">
+                {entry.key}
+              </dt>
+              <dd className="text-slate-800 dark:text-slate-200 leading-relaxed">{entry.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+
+      {blocks.map((block, index) => {
+        switch (block.type) {
+          case 'hr':
+            return <hr key={index} className="border-slate-200 dark:border-slate-800" />;
+          case 'h1':
+            return (
+              <h2
+                key={index}
+                className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100"
+              >
+                {block.text}
+              </h2>
+            );
+          case 'h2':
+            return (
+              <h3
+                key={index}
+                className="text-lg font-semibold text-slate-900 dark:text-slate-100 pt-2"
+              >
+                {block.text}
+              </h3>
+            );
+          case 'h3':
+            return (
+              <h4
+                key={index}
+                className="text-sm font-semibold text-slate-900 dark:text-slate-100 pt-1"
+              >
+                {block.text}
+              </h4>
+            );
+          case 'p':
+            return (
+              <p key={index} className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                {renderInlineMarkdown(block.text)}
+              </p>
+            );
+          case 'ul':
+            return (
+              <ul
+                key={index}
+                className="space-y-2 pl-5 list-disc text-sm text-slate-600 dark:text-slate-300 leading-relaxed"
+              >
+                {block.items.map((item, idx) => (
+                  <li key={idx}>{renderInlineMarkdown(item)}</li>
+                ))}
+              </ul>
+            );
+          case 'ol':
+            return (
+              <ol
+                key={index}
+                className="space-y-2 pl-5 list-decimal text-sm text-slate-600 dark:text-slate-300 leading-relaxed"
+              >
+                {block.items.map((item, idx) => (
+                  <li key={idx}>{renderInlineMarkdown(item)}</li>
+                ))}
+              </ol>
+            );
+          case 'code':
+            return (
+              <pre
+                key={index}
+                className="p-4 bg-slate-900 dark:bg-slate-950 text-slate-100 rounded-lg border border-slate-800 overflow-x-auto text-xs leading-relaxed font-mono"
+              >
+                <code>{block.code}</code>
+              </pre>
+            );
+          case 'table':
+            return (
+              <div
+                key={index}
+                className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg"
+              >
+                <table className="w-full text-left text-sm border-collapse">
+                  <thead className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      {block.headers.map((header, idx) => (
+                        <th
+                          key={idx}
+                          className="px-4 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                        >
+                          {header}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                    {block.rows.map((row, rIdx) => (
+                      <tr key={rIdx}>
+                        {row.map((cell, cIdx) => (
+                          <td
+                            key={cIdx}
+                            className="px-4 py-2.5 text-sm text-slate-600 dark:text-slate-300 align-top"
+                          >
+                            {renderInlineMarkdown(cell)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+        }
+      })}
+    </div>
+  );
+}
+
+function RawSourceView({ content }: { content: string }) {
+  const lines = content.replace(/\n$/, '').split('\n');
+  return (
+    <div className="overflow-x-auto bg-slate-950 text-slate-100 rounded-lg border border-slate-800">
+      <table className="w-full border-collapse font-mono text-xs leading-6">
+        <tbody>
+          {lines.map((line, index) => (
+            <tr key={index} className="hover:bg-slate-900/70">
+              <td className="select-none text-right pr-4 pl-4 text-slate-500 tabular-nums w-12 align-top border-r border-slate-800/80">
+                {index + 1}
+              </td>
+              <td className="pl-4 pr-6 whitespace-pre text-slate-200">{line || ' '}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function FileExplorerView({ selectedFileId, onSelectFile }: FileExplorerViewProps) {
+  const [viewMode, setViewMode] = useState<'rendered' | 'raw'>('rendered');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const activeFile: SkillFile =
+    SKILL_FILES.find((file) => file.id === selectedFileId) ?? SKILL_FILES[0];
+
+  const effectiveMode = activeFile.language === 'python' ? 'raw' : viewMode;
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(activeFile.content);
+      setCopiedId(activeFile.id);
+      setTimeout(() => setCopiedId(null), 1800);
+    } catch {
+      // Clipboard blocked in restricted context
+    }
+  };
+
+  const handleDownloadFile = () => {
+    const filename = activeFile.relativePath.split('/').pop() ?? 'file.txt';
+    const mime = activeFile.language === 'python' ? 'text/x-python' : 'text/markdown';
+    triggerDownload(new Blob([activeFile.content], { type: mime }), filename);
+  };
+
+  const totalLines = SKILL_FILES.reduce((sum, f) => sum + f.lines, 0);
+  const totalBytes = SKILL_FILES.reduce((sum, f) => sum + f.bytes, 0);
+
+  return (
+    <div className="space-y-8">
+      {/* Package summary strip */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-lg divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
+        <div className="p-4">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Package Files</div>
+          <div className="mt-1 text-2xl font-semibold text-slate-900 dark:text-slate-100 tabular-nums font-mono">
+            {SKILL_FILES.length}
+          </div>
+          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            1 spec · 5 playbooks · 1 script
+          </div>
+        </div>
+        <div className="p-4">
+          <div className="text-xs text-slate-500 dark:text-slate-400">SKILL.md Budget</div>
+          <div className="mt-1 text-2xl font-semibold text-slate-900 dark:text-slate-100 tabular-nums font-mono">
+            {SKILL_FILES[0].lines} lines
+          </div>
+          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Progressive disclosure compliant
+          </div>
+        </div>
+        <div className="p-4">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Total Corpus</div>
+          <div className="mt-1 text-2xl font-semibold text-slate-900 dark:text-slate-100 tabular-nums font-mono">
+            {totalLines} lines
+          </div>
+          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            {formatBytes(totalBytes)} uncompressed
+          </div>
+        </div>
+        <div className="p-4">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Scanner Runtime</div>
+          <div className="mt-1 text-2xl font-semibold text-slate-900 dark:text-slate-100 font-mono">
+            Python 3.8+
+          </div>
+          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Zero deps · CI `--fail-on` ready
+          </div>
+        </div>
+      </section>
+
+      {/* File selector tabs + Document viewer */}
+      <section className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-lg overflow-hidden">
+        <div className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-4 pt-3 flex items-center gap-1 overflow-x-auto">
+          {SKILL_FILES.map((file) => {
+            const isActive = file.id === activeFile.id;
+            const Icon = file.language === 'python' ? FileCode2 : FileText;
+            return (
+              <button
+                key={file.id}
+                type="button"
+                onClick={() => onSelectFile(file.id)}
+                className={`flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100 ${
+                  isActive
+                    ? 'border-slate-900 dark:border-slate-100 text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-900 rounded-t-md'
+                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="font-mono">{file.relativePath}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              {activeFile.title}
+            </h2>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <span>{activeFile.role}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{activeFile.lines} lines</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{formatBytes(activeFile.bytes)}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono truncate">{activeFile.bundlePath}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {activeFile.language === 'markdown' && (
+              <div
+                className="flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md"
+                role="tablist"
+                aria-label="File view mode"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveMode === 'rendered'}
+                  onClick={() => setViewMode('rendered')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100 ${
+                    effectiveMode === 'rendered'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  Preview
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveMode === 'raw'}
+                  onClick={() => setViewMode('raw')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100 ${
+                    effectiveMode === 'raw'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  Raw Source
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
+            >
+              {copiedId === activeFile.id ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Copy File</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadFile}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Save File</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="px-6 py-3 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
+          {activeFile.summary}
+        </div>
+
+        <div className="p-6">
+          {effectiveMode === 'rendered' ? (
+            <MarkdownPreview content={activeFile.content} />
+          ) : (
+            <RawSourceView content={activeFile.content} />
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Slop UI & AI Auditor Skill",
+  "description": "Reusable multi-file Agent Skill package, interactive audit checklist, deterministic slop scanner, and prompt builder for eliminating AI slop, broken fixes, AI integration bugs, and frontend UI/UX defects.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,993 @@
+#!/usr/bin/env python3
+"""
+Deterministic repository discovery, README domain & CSS brand detection,
+security/API vulnerability, AI-slop, performance/SEO, and UI/UX pre-scanner
+for the `slop-ui-ai-auditor` Agent Skill.
+
+Zero third-party dependencies (Python 3.8+ standard library only).
+
+Usage:
+    python3 scan_slop.py [repo_root]
+        [--format markdown|json]
+        [--fail-on none|critical|high|medium|low]
+        [--exclude <glob>]...
+        [--max-findings 250]
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+import re
+import sys
+from collections import Counter
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Pattern, Tuple
+
+IGNORED_DIRS = {
+    ".git",
+    ".hg",
+    ".svn",
+    "node_modules",
+    "dist",
+    "build",
+    "out",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".wrangler",
+    ".turbo",
+    ".vercel",
+    ".cache",
+    "coverage",
+    "venv",
+    ".venv",
+    "env",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "target",
+    "vendor",
+    "Pods",
+    ".gradle",
+    ".idea",
+    ".vscode",
+}
+
+TEXT_EXTENSIONS = {
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".cjs",
+    ".py",
+    ".go",
+    ".rs",
+    ".rb",
+    ".php",
+    ".java",
+    ".kt",
+    ".swift",
+    ".dart",
+    ".vue",
+    ".svelte",
+    ".astro",
+    ".css",
+    ".scss",
+    ".sass",
+    ".less",
+    ".html",
+    ".json",
+    ".toml",
+    ".yaml",
+    ".yml",
+    ".sql",
+}
+
+STYLE_EXTENSIONS = {".css", ".scss", ".sass", ".less"}
+UI_EXTENSIONS = {".tsx", ".jsx", ".vue", ".svelte", ".astro", ".html", ".dart", ".swift", ".kt"}
+CODE_EXTENSIONS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs", ".rb", ".php"}
+MAX_FILE_BYTES = 512 * 1024  # Skip huge minified/generated files
+
+RULE_FILES = [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "CONTRIBUTING.md",
+    "README.md",
+    ".cursorrules",
+]
+
+DUPLICATE_NAME_RE = re.compile(
+    r"(?:^|[._-])(v2|v3|old|bak|backup|copy|legacy|temp|tmp|new|unused)(?:[._-]|$)",
+    re.IGNORECASE,
+)
+
+DOMAIN_KEYWORDS: Dict[str, Tuple[str, Tuple[str, ...]]] = {
+    "healthcare-hospitals": (
+        "Healthcare & Hospitals",
+        (
+            "hospital",
+            "clinic",
+            "patient",
+            "doctor",
+            "physician",
+            "telehealth",
+            "appointment",
+            "triage",
+            "medical",
+            "healthcare",
+            "pharmacy",
+            "hipaa",
+            "diagnosis",
+            "radiology",
+            "cardiology",
+            "urgent care",
+            "ehr",
+        ),
+    ),
+    "marketing-agencies-saas": (
+        "Marketing, Agencies & SaaS",
+        (
+            "agency",
+            "marketing",
+            "case study",
+            "case studies",
+            "saas",
+            "pricing tier",
+            "book a demo",
+            "lead generation",
+            "conversion",
+            "crm",
+            "workspace",
+            "campaign",
+            "branding",
+            "b2b",
+            "analytics dashboard",
+        ),
+    ),
+    "energy-industrial-climate": (
+        "Energy, Industrial & Climate Tech",
+        (
+            "energy",
+            "solar",
+            "wind",
+            "grid",
+            "substation",
+            "megawatt",
+            "kwh",
+            "mwh",
+            "battery",
+            "climate",
+            "carbon",
+            "emissions",
+            "utility",
+            "manufacturing",
+            "industrial",
+            "telemetry",
+            "ev charging",
+        ),
+    ),
+    "ecommerce-fintech-hospitality": (
+        "E-Commerce, FinTech & Hospitality",
+        (
+            "ecommerce",
+            "e-commerce",
+            "checkout",
+            "shopping cart",
+            "storefront",
+            "catalog",
+            "sku",
+            "fintech",
+            "banking",
+            "ledger",
+            "payments",
+            "invoice",
+            "hotel",
+            "hospitality",
+            "reservation",
+            "booking",
+            "restaurant",
+        ),
+    ),
+    "education-gov-devtools": (
+        "Education, Government & Developer Tools",
+        (
+            "university",
+            "school",
+            "course",
+            "curriculum",
+            "student",
+            "learning",
+            "edtech",
+            "government",
+            "civic",
+            "public service",
+            "developer",
+            "sdk",
+            "cli",
+            "documentation",
+            "api reference",
+            "agent skill",
+            "linter",
+            "auditor",
+        ),
+    ),
+}
+
+HEX_COLOR_RE = re.compile(r"#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b")
+SEVERITY_RANK = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
+
+
+@dataclass
+class Finding:
+    severity: str
+    category: str
+    rule_id: str
+    file: str
+    line: int
+    message: str
+    snippet: str
+
+
+@dataclass(frozen=True)
+class PatternRule:
+    rule_id: str
+    severity: str
+    category: str
+    message: str
+    pattern: Pattern[str]
+    extensions: Optional[Tuple[str, ...]] = None
+
+
+LINE_RULES: List[PatternRule] = [
+    # --- Security & API Vulnerabilities ---
+    PatternRule(
+        rule_id="secret-literal",
+        severity="Critical",
+        category="Security & API",
+        message="Possible hardcoded API key or provider secret literal",
+        pattern=re.compile(
+            r"""(?:sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|ghp_[A-Za-z0-9]{36}|AKIA[0-9A-Z]{16})"""
+        ),
+    ),
+    PatternRule(
+        rule_id="client-secret-env",
+        severity="Critical",
+        category="Security & API",
+        message="Secret-like environment variable exposed with client-public prefix",
+        pattern=re.compile(
+            r"""\b(?:VITE|NEXT_PUBLIC|PUBLIC|REACT_APP)_[A-Z0-9_]*(?:SECRET|PRIVATE_KEY|API_KEY|SERVICE_ROLE)\b"""
+        ),
+    ),
+    PatternRule(
+        rule_id="sql-string-interpolation",
+        severity="Critical",
+        category="Security & API",
+        message="Possible SQL query string interpolation/concatenation; use parameterized queries",
+        pattern=re.compile(
+            r"""(?:\.(?:query|execute|raw)\s*\(\s*(?:`[^`]*\$\{|f["'][^"']*\{|["'][^"']*(?:SELECT|INSERT|UPDATE|DELETE)\b[^"']*["']\s*\+))""",
+            re.IGNORECASE,
+        ),
+        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
+    ),
+    PatternRule(
+        rule_id="command-eval-sink",
+        severity="Critical",
+        category="Security & API",
+        message="Dynamic eval or shell execution sink detected; verify zero untrusted input reaches it",
+        pattern=re.compile(
+            r"""(?:\beval\s*\(|\bnew\s+Function\s*\(|\bexecSync\s*\(|\bchild_process\b[^\n]*\bexec\s*\(|\bos\.system\s*\(|shell\s*=\s*True\b)"""
+        ),
+        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
+    ),
+    PatternRule(
+        rule_id="hardcoded-auth-secret-fallback",
+        severity="Critical",
+        category="Security & API",
+        message="Weak hardcoded fallback for JWT/session signing secret",
+        pattern=re.compile(
+            r"""(?:JWT_SECRET|SESSION_SECRET|AUTH_SECRET|COOKIE_SECRET)\s*(?:\|\||\?\?)\s*["'`][^"'`]+["'`]"""
+        ),
+        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
+    ),
+    PatternRule(
+        rule_id="wildcard-cors",
+        severity="High",
+        category="Security & API",
+        message="Wildcard CORS policy detected; verify authenticated endpoints use an explicit origin allowlist",
+        pattern=re.compile(
+            r"""(?:Access-Control-Allow-Origin["'`]?\s*[,:]\s*["'`]\*["'`]|\bcors\s*\(\s*\)|\borigin\s*:\s*(?:["'`]\*["'`]|true\b))"""
+        ),
+        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".toml", ".json"),
+    ),
+    PatternRule(
+        rule_id="dangerous-html",
+        severity="High",
+        category="Security & API",
+        message="Raw HTML injection sink found; verify strict sanitization (especially for AI/user content)",
+        pattern=re.compile(r"""(?:dangerouslySetInnerHTML|v-html\s*=|{@html\b|innerHTML\s*=|document\.write\s*\()"""),
+    ),
+    PatternRule(
+        rule_id="unsafe-js-url",
+        severity="High",
+        category="Security & API",
+        message="Possible `javascript:` URI scheme detected; validate dynamic links to prevent XSS",
+        pattern=re.compile(r"""(?:href|src)\s*=\s*["'`]\s*javascript:""", re.IGNORECASE),
+        extensions=(".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte", ".html"),
+    ),
+    PatternRule(
+        rule_id="localstorage-token",
+        severity="High",
+        category="Security & API",
+        message="Auth/session token stored in browser storage (`localStorage`/`sessionStorage`); vulnerable to XSS exfiltration",
+        pattern=re.compile(
+            r"""\b(?:localStorage|sessionStorage)\.setItem\s*\(\s*["'`][^"'`]*(?:token|jwt|auth|session)[^"'`]*["'`]""",
+            re.IGNORECASE,
+        ),
+        extensions=(".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte"),
+    ),
+    PatternRule(
+        rule_id="tls-verification-disabled",
+        severity="High",
+        category="Security & API",
+        message="TLS certificate verification disabled (`NODE_TLS_REJECT_UNAUTHORIZED=0` or `verify=False`)",
+        pattern=re.compile(r"""(?:NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*["'`]?0|rejectUnauthorized\s*:\s*false|verify\s*=\s*False)"""),
+    ),
+    # --- AI Integration & Broken Fixes ---
+    PatternRule(
+        rule_id="empty-catch",
+        severity="High",
+        category="Broken Fix",
+        message="Empty catch/except block may silently swallow runtime or API failures",
+        pattern=re.compile(r"""(?:catch\s*(?:\([^)]*\))?\s*\{\s*\}|except(?:\s+\w+)?\s*:\s*pass\b)"""),
+    ),
+    PatternRule(
+        rule_id="stale-model-id",
+        severity="Medium",
+        category="AI Integration",
+        message="Potentially stale or deprecated LLM model identifier",
+        pattern=re.compile(
+            r"""["'`](?:gpt-3\.5-turbo[^"'`]*|text-davinci-[^"'`]*|gemini-1\.0-[^"'`]*|gemini-pro|claude-2(?:\.\d)?|claude-instant-[^"'`]*)["'`]"""
+        ),
+    ),
+    PatternRule(
+        rule_id="noop-handler",
+        severity="High",
+        category="AI Slop",
+        message="No-op UI event handler detected (possible dead click or half-wired fix)",
+        pattern=re.compile(
+            r"""\bon[A-Z][A-Za-z]+\s*=\s*\{\s*(?:\(\s*[^)]*\s*\)\s*=>\s*(?:\{\s*\}|null|undefined)|function\s*\([^)]*\)\s*\{\s*\})\s*\}"""
+        ),
+        extensions=(".tsx", ".jsx", ".ts", ".js", ".vue", ".svelte"),
+    ),
+    PatternRule(
+        rule_id="type-escape-hatch",
+        severity="Medium",
+        category="Broken Fix",
+        message="Type safety escape hatch (`as any`, `@ts-ignore`, `# type: ignore`) may hide contract drift",
+        pattern=re.compile(r"""(?:\bas\s+any\b|@ts-ignore\b|@ts-nocheck\b|#\s*type:\s*ignore\b)"""),
+        extensions=(".ts", ".tsx", ".py"),
+    ),
+    PatternRule(
+        rule_id="todo-stub",
+        severity="Medium",
+        category="AI Slop",
+        message="Leftover TODO/FIXME/HACK or unimplemented stub marker",
+        pattern=re.compile(
+            r"""(?:\b(?:TODO|FIXME|HACK|XXX)\b|NotImplementedError|not\s+implemented\s+yet)""",
+            re.IGNORECASE,
+        ),
+    ),
+    PatternRule(
+        rule_id="placeholder-copy",
+        severity="Medium",
+        category="AI Slop",
+        message="Placeholder or mock artifact detected; verify it is not wired into production UI/logic",
+        pattern=re.compile(
+            r"""(?:\blorem\s+ipsum\b|\bcoming\s+soon\b|\b(?:MOCK|DUMMY|FAKE)_[A-Z0-9_]+\b|placeholder\.com|via\.placeholder\.com)""",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- UI/UX, Accessibility & Performance/SEO ---
+    PatternRule(
+        rule_id="focus-outline-removed",
+        severity="High",
+        category="UI/UX & A11y",
+        message="Focus outline removed without obvious `:focus-visible` or `focus:ring` replacement on same line",
+        pattern=re.compile(r"""\boutline-none\b(?![^\n]*(?:focus-visible|focus:ring))"""),
+        extensions=(".tsx", ".jsx", ".vue", ".svelte", ".html", ".css", ".scss"),
+    ),
+    PatternRule(
+        rule_id="browser-alert-dialog",
+        severity="Medium",
+        category="UI/UX & A11y",
+        message="Blocking browser alert/confirm/prompt call; prefer accessible in-app dialogs/toasts",
+        pattern=re.compile(r"""\bwindow\.(?:alert|confirm|prompt)\s*\("""),
+        extensions=(".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte"),
+    ),
+    PatternRule(
+        rule_id="img-missing-alt",
+        severity="Medium",
+        category="Performance & SEO",
+        message="`<img>` tag appears to be missing an `alt` attribute (impacts accessibility & SEO)",
+        pattern=re.compile(r"""<img\b(?![^>]*\balt\s*=)[^>]*>""", re.IGNORECASE),
+        extensions=(".tsx", ".jsx", ".vue", ".svelte", ".html", ".astro"),
+    ),
+    PatternRule(
+        rule_id="render-blocking-script",
+        severity="Medium",
+        category="Performance & SEO",
+        message="External `<script src=...>` without `defer`, `async`, or `type=\"module\"` may block rendering (LCP)",
+        pattern=re.compile(
+            r"""<script\b(?=[^>]*\bsrc\s*=)(?![^>]*(?:\bdefer\b|\basync\b|type\s*=\s*["']module["']))[^>]*>""",
+            re.IGNORECASE,
+        ),
+        extensions=(".html", ".astro"),
+    ),
+]
+
+
+def load_ignore_patterns(root: Path, cli_excludes: List[str]) -> List[str]:
+    patterns: List[str] = list(cli_excludes)
+    ignore_file = root / ".slopignore"
+    if ignore_file.exists():
+        try:
+            for raw in ignore_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = raw.strip()
+                if line and not line.startswith("#"):
+                    patterns.append(line)
+        except OSError:
+            pass
+    return patterns
+
+
+def is_excluded(rel_posix: str, patterns: List[str]) -> bool:
+    for pat in patterns:
+        norm = pat.strip().rstrip("/")
+        if not norm:
+            continue
+        if fnmatch.fnmatch(rel_posix, norm) or fnmatch.fnmatch(rel_posix, f"*/{norm}"):
+            return True
+        if rel_posix == norm or rel_posix.startswith(f"{norm}/"):
+            return True
+    return False
+
+
+def iter_repo_files(root: Path, ignore_patterns: List[str]) -> Iterable[Path]:
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = Path(dirpath).relative_to(root).as_posix()
+        kept_dirs: List[str] = []
+        for d in sorted(dirnames):
+            if d in IGNORED_DIRS or d.startswith(".git"):
+                continue
+            cand = d if rel_dir == "." else f"{rel_dir}/{d}"
+            if not is_excluded(cand, ignore_patterns):
+                kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+        for fname in sorted(filenames):
+            full = Path(dirpath) / fname
+            rel = full.relative_to(root).as_posix()
+            if not is_excluded(rel, ignore_patterns):
+                yield full
+
+
+def is_non_neutral_brand_hex(hex_str: str) -> bool:
+    clean = hex_str.lstrip("#")
+    if len(clean) == 3:
+        clean = "".join(ch * 2 for ch in clean)
+    if len(clean) != 6:
+        return False
+    r, g, b = int(clean[0:2], 16), int(clean[2:4], 16), int(clean[4:6], 16)
+    spread = max(r, g, b) - min(r, g, b)
+    # Require noticeable chroma so white/black/slate grays aren't mistaken for brand accents
+    return spread >= 28
+
+
+def normalize_hex(hex_str: str) -> str:
+    clean = hex_str.lstrip("#")
+    if len(clean) == 3:
+        clean = "".join(ch * 2 for ch in clean)
+    return f"#{clean.upper()}"
+
+
+def detect_domain_profile(root: Path, sample_paths: List[str]) -> Dict[str, object]:
+    corpus_parts: List[str] = []
+    sources_used: List[str] = []
+
+    for candidate in ("README.md", "readme.md", "index.html", "metadata.json", "package.json"):
+        p = root / candidate
+        if p.exists():
+            try:
+                corpus_parts.append(p.read_text(encoding="utf-8", errors="ignore")[:32000])
+                sources_used.append(candidate)
+            except OSError:
+                pass
+
+    corpus_parts.append(" ".join(sample_paths[:120]))
+    corpus = "\n".join(corpus_parts).lower()
+
+    best_id = "auto"
+    best_name = "General / Undetermined"
+    best_hits: List[str] = []
+
+    for domain_id, (label, keywords) in DOMAIN_KEYWORDS.items():
+        hits = [kw for kw in keywords if re.search(rf"\b{re.escape(kw)}\b", corpus)]
+        if len(hits) > len(best_hits):
+            best_id = domain_id
+            best_name = label
+            best_hits = hits
+
+    return {
+        "domain_id": best_id,
+        "domain_name": best_name,
+        "matched_cues": best_hits[:8],
+        "sources": sources_used,
+    }
+
+
+def detect_project_metadata(root: Path) -> Dict[str, object]:
+    rules_found = [f for f in RULE_FILES if (root / f).exists()]
+    package_managers: List[str] = []
+    stacks: List[str] = []
+    verify_commands: Dict[str, str] = {}
+
+    if (root / "pnpm-lock.yaml").exists():
+        package_managers.append("pnpm")
+        verify_commands["audit"] = "pnpm audit"
+    elif (root / "yarn.lock").exists():
+        package_managers.append("yarn")
+        verify_commands["audit"] = "yarn npm audit"
+    elif (root / "bun.lockb").exists() or (root / "bun.lock").exists():
+        package_managers.append("bun")
+        verify_commands["audit"] = "bun audit"
+    elif (root / "package-lock.json").exists():
+        package_managers.append("npm")
+        verify_commands["audit"] = "npm audit"
+    elif (root / "package.json").exists():
+        package_managers.append("npm")
+
+    pkg_path = root / "package.json"
+    if pkg_path.exists():
+        try:
+            pkg = json.loads(pkg_path.read_text(encoding="utf-8", errors="ignore"))
+            deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+            scripts = pkg.get("scripts", {})
+            pm = package_managers[0] if package_managers else "npm"
+            run_prefix = f"{pm} run" if pm in {"npm", "bun"} else pm
+
+            for key in ("typecheck", "check", "lint", "test", "build"):
+                if key in scripts:
+                    verify_commands[key] = f"{run_prefix} {key}"
+
+            stack_hints = {
+                "react": "React",
+                "next": "Next.js",
+                "vue": "Vue",
+                "svelte": "Svelte",
+                "vite": "Vite",
+                "tailwindcss": "Tailwind CSS",
+                "express": "Express",
+                "hono": "Hono",
+                "fastify": "Fastify",
+                "@google/genai": "Google GenAI SDK",
+                "openai": "OpenAI SDK",
+                "@anthropic-ai/sdk": "Anthropic SDK",
+                "ai": "Vercel AI SDK",
+                "react-native": "React Native",
+                "expo": "Expo",
+            }
+            for dep, label in stack_hints.items():
+                if dep in deps:
+                    stacks.append(label)
+        except json.JSONDecodeError:
+            pass
+
+    if (root / "pyproject.toml").exists() or (root / "requirements.txt").exists():
+        stacks.append("Python")
+        if (root / "uv.lock").exists():
+            package_managers.append("uv")
+        elif (root / "poetry.lock").exists():
+            package_managers.append("poetry")
+        else:
+            package_managers.append("pip")
+        if (root / "pytest.ini").exists() or (root / "tests").exists():
+            verify_commands.setdefault("test", "pytest")
+        verify_commands.setdefault("audit", "pip-audit")
+
+    if (root / "Cargo.toml").exists():
+        stacks.append("Rust")
+        package_managers.append("cargo")
+        verify_commands.setdefault("typecheck", "cargo check")
+        verify_commands.setdefault("test", "cargo test")
+        verify_commands.setdefault("build", "cargo build")
+        verify_commands.setdefault("audit", "cargo audit")
+
+    if (root / "go.mod").exists():
+        stacks.append("Go")
+        package_managers.append("go")
+        verify_commands.setdefault("test", "go test ./...")
+        verify_commands.setdefault("build", "go build ./...")
+        verify_commands.setdefault("audit", "govulncheck ./...")
+
+    if (root / "wrangler.toml").exists() or (root / "wrangler.jsonc").exists():
+        stacks.append("Cloudflare Workers")
+
+    if (root / "pubspec.yaml").exists():
+        stacks.append("Flutter / Dart")
+
+    return {
+        "root": str(root.resolve()),
+        "rule_files": rules_found,
+        "package_managers": sorted(set(package_managers)),
+        "detected_stacks": sorted(set(stacks)),
+        "verify_commands": verify_commands,
+    }
+
+
+def scan_repository(
+    root: Path,
+    max_findings: int = 250,
+    ignore_patterns: Optional[List[str]] = None,
+) -> Dict[str, object]:
+    patterns = ignore_patterns or []
+    metadata = detect_project_metadata(root)
+    findings: List[Finding] = []
+    ext_counts: Counter[str] = Counter()
+    brand_hex_counts: Counter[str] = Counter()
+    visited_paths: List[str] = []
+    total_files = 0
+
+    for path in iter_repo_files(root, patterns):
+        rel = path.relative_to(root).as_posix()
+        ext = path.suffix.lower()
+        total_files += 1
+        visited_paths.append(rel)
+        if ext:
+            ext_counts[ext] += 1
+
+        if path.name in {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "scan_slop.py"}:
+            continue
+
+        if path.name == ".env" or (
+            path.name.startswith(".env.")
+            and not any(path.name.endswith(s) for s in (".example", ".sample", ".template"))
+        ):
+            findings.append(
+                Finding(
+                    severity="Critical",
+                    category="Security & API",
+                    rule_id="committed-env-file",
+                    file=rel,
+                    line=1,
+                    message="Environment secret file present in repository tree; confirm it is gitignored and never committed",
+                    snippet=path.name,
+                )
+            )
+
+        if ext in TEXT_EXTENSIONS and DUPLICATE_NAME_RE.search(path.stem):
+            findings.append(
+                Finding(
+                    severity="Medium",
+                    category="AI Slop",
+                    rule_id="duplicate-filename",
+                    file=rel,
+                    line=1,
+                    message="Suspicious versioned/backup filename; check for orphaned duplicate module",
+                    snippet=path.name,
+                )
+            )
+
+        if ext not in TEXT_EXTENSIONS:
+            continue
+
+        try:
+            if path.stat().st_size > MAX_FILE_BYTES:
+                continue
+            content = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+
+        lines = content.splitlines()
+        line_count = len(lines)
+
+        # Extract candidate brand colors from stylesheets
+        if ext in STYLE_EXTENSIONS:
+            for match in HEX_COLOR_RE.findall(content):
+                if is_non_neutral_brand_hex(match):
+                    brand_hex_counts[normalize_hex(match)] += 1
+
+            if line_count > 450:
+                findings.append(
+                    Finding(
+                        severity="Medium",
+                        category="UI/UX & CSS",
+                        rule_id="oversized-stylesheet",
+                        file=rel,
+                        line=1,
+                        message=f"Stylesheet is {line_count} lines; inspect for dead/duplicated CSS rules",
+                        snippet=f"{line_count} lines",
+                    )
+                )
+            important_count = len(re.findall(r"!important\b", content))
+            if important_count >= 5:
+                findings.append(
+                    Finding(
+                        severity="Medium",
+                        category="UI/UX & CSS",
+                        rule_id="css-important-overuse",
+                        file=rel,
+                        line=1,
+                        message=f"Found {important_count} `!important` declarations; possible CSS specificity war",
+                        snippet=f"{important_count}x !important",
+                    )
+                )
+        elif ext in UI_EXTENSIONS and line_count > 650:
+            findings.append(
+                Finding(
+                    severity="Low",
+                    category="AI Slop",
+                    rule_id="monolithic-ui-file",
+                    file=rel,
+                    line=1,
+                    message=f"UI module is {line_count} lines; review for tangled state or bloated patches",
+                    snippet=f"{line_count} lines",
+                )
+            )
+
+        # HTML SEO & viewport checks on entry documents
+        if ext == ".html" and re.search(r"<head\b", content, re.IGNORECASE):
+            if not re.search(r'<meta[^>]+name=["\']description["\']', content, re.IGNORECASE):
+                findings.append(
+                    Finding(
+                        severity="Medium",
+                        category="Performance & SEO",
+                        rule_id="html-missing-meta-description",
+                        file=rel,
+                        line=1,
+                        message="HTML document is missing `<meta name=\"description\">` for search/social previews",
+                        snippet="<head>",
+                    )
+                )
+            if not re.search(r'<meta[^>]+name=["\']viewport["\']', content, re.IGNORECASE):
+                findings.append(
+                    Finding(
+                        severity="High",
+                        category="Performance & SEO",
+                        rule_id="html-missing-viewport",
+                        file=rel,
+                        line=1,
+                        message="HTML document is missing `<meta name=\"viewport\">`; mobile layout will not scale properly",
+                        snippet="<head>",
+                    )
+                )
+
+        # Heuristic: fetch() calls without AbortController/signal/timeout
+        if ext in {".ts", ".tsx", ".js", ".jsx"} and re.search(r"\bfetch\s*\(", content):
+            if not re.search(r"(?:AbortController|AbortSignal|signal\s*:|timeout)", content):
+                first_fetch = next(
+                    (idx for idx, ln in enumerate(lines, 1) if re.search(r"\bfetch\s*\(", ln)),
+                    1,
+                )
+                findings.append(
+                    Finding(
+                        severity="Medium",
+                        category="AI Integration",
+                        rule_id="fetch-without-timeout",
+                        file=rel,
+                        line=first_fetch,
+                        message="File uses `fetch()` with no visible timeout or AbortSignal; verify request cancellation",
+                        snippet=lines[first_fetch - 1].strip()[:120],
+                    )
+                )
+
+        # Heuristic: LLM generation call without explicit max token cap
+        if ext in CODE_EXTENSIONS and re.search(
+            r"(?:generateContent|chat\.completions\.create|messages\.create|generateText|streamText)\s*\(",
+            content,
+        ):
+            if not re.search(r"(?:maxOutputTokens|max_tokens|maxTokens)", content):
+                first_ai = next(
+                    (
+                        idx
+                        for idx, ln in enumerate(lines, 1)
+                        if re.search(
+                            r"(?:generateContent|chat\.completions\.create|messages\.create|generateText|streamText)\s*\(",
+                            ln,
+                        )
+                    ),
+                    1,
+                )
+                findings.append(
+                    Finding(
+                        severity="Medium",
+                        category="AI Integration",
+                        rule_id="ai-missing-token-cap",
+                        file=rel,
+                        line=first_ai,
+                        message="AI model call has no visible output token cap (`maxOutputTokens`/`max_tokens`); add cost guardrails",
+                        snippet=lines[first_ai - 1].strip()[:120],
+                    )
+                )
+
+        # Line-level pattern scan
+        for line_no, raw_line in enumerate(lines, start=1):
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            for rule in LINE_RULES:
+                if rule.extensions and ext not in rule.extensions:
+                    continue
+                if rule.pattern.search(raw_line):
+                    findings.append(
+                        Finding(
+                            severity=rule.severity,
+                            category=rule.category,
+                            rule_id=rule.rule_id,
+                            file=rel,
+                            line=line_no,
+                            message=rule.message,
+                            snippet=stripped[:120],
+                        )
+                    )
+                    if len(findings) >= max_findings:
+                        break
+            if len(findings) >= max_findings:
+                break
+        if len(findings) >= max_findings:
+            break
+
+    findings.sort(key=lambda f: (SEVERITY_RANK.get(f.severity, 9), f.file, f.line))
+
+    metadata["domain_profile"] = detect_domain_profile(root, visited_paths)
+    metadata["detected_brand_colors"] = [color for color, _ in brand_hex_counts.most_common(6)]
+    metadata["ignore_patterns_loaded"] = len(patterns)
+
+    counts = Counter(f.severity for f in findings)
+    return {
+        "metadata": metadata,
+        "summary": {
+            "files_scanned": total_files,
+            "top_extensions": ext_counts.most_common(8),
+            "total_findings": len(findings),
+            "by_severity": {
+                "Critical": counts.get("Critical", 0),
+                "High": counts.get("High", 0),
+                "Medium": counts.get("Medium", 0),
+                "Low": counts.get("Low", 0),
+            },
+            "truncated": len(findings) >= max_findings,
+        },
+        "findings": [asdict(f) for f in findings],
+    }
+
+
+def format_markdown(report: Dict[str, object]) -> str:
+    meta = report["metadata"]
+    summary = report["summary"]
+    findings = report["findings"]
+    domain = meta.get("domain_profile", {})
+    brand_colors = meta.get("detected_brand_colors", [])
+
+    cues = ", ".join(domain.get("matched_cues", []))
+    domain_line = domain.get("domain_name", "General / Undetermined")
+    if cues:
+        domain_line = f"{domain_line} (cues: {cues})"
+
+    lines: List[str] = [
+        "# slop-ui-ai-auditor Pre-Scan Report",
+        "",
+        "## 1. Repository & Domain Discovery",
+        f"- **Root:** `{meta['root']}`",
+        f"- **Detected Stack:** {', '.join(meta['detected_stacks']) or 'Unknown'}",
+        f"- **Detected Domain:** {domain_line}",
+        f"- **Detected CSS Brand Colors:** {', '.join(brand_colors) or 'None detected (synthesize domain palette)'}",
+        f"- **Package Manager(s):** {', '.join(meta['package_managers']) or 'None detected'}",
+        f"- **Repo Rules Found:** {', '.join(meta['rule_files']) or 'None'}",
+        f"- **Files Scanned:** {summary['files_scanned']}",
+    ]
+
+    verify_cmds = meta["verify_commands"]
+    if verify_cmds:
+        lines.append("- **Detected Verify Commands:**")
+        for k, cmd in verify_cmds.items():
+            lines.append(f"  - `{k}`: `{cmd}`")
+    else:
+        lines.append("- **Detected Verify Commands:** None auto-detected (inspect manifests manually)")
+
+    sev = summary["by_severity"]
+    lines.extend(
+        [
+            "",
+            "## 2. Lead Summary",
+            f"- **Total Leads:** {summary['total_findings']} "
+            f"(Critical: {sev['Critical']}, High: {sev['High']}, Medium: {sev['Medium']}, Low: {sev['Low']})",
+            "",
+            "## 3. Prioritized Leads",
+        ]
+    )
+
+    if not findings:
+        lines.append("No deterministic leads matched. Proceed with manual architectural, security, UI/UX & SEO audit.")
+    else:
+        lines.append("| Severity | Category | Location | Rule | Detail |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- |")
+        for item in findings:
+            loc = f"`{item['file']}:{item['line']}`"
+            detail = item["message"].replace("|", "\\|")
+            lines.append(
+                f"| **{item['severity']}** | {item['category']} | {loc} | `{item['rule_id']}` | {detail} |"
+            )
+
+    if summary["truncated"]:
+        lines.append("")
+        lines.append("> Note: Output reached `--max-findings` cap. Re-run with a higher limit after triaging.")
+
+    return "\n".join(lines)
+
+
+def exceeds_fail_threshold(by_severity: Dict[str, int], fail_on: str) -> bool:
+    if fail_on == "none":
+        return False
+    threshold_rank = SEVERITY_RANK[fail_on.capitalize()]
+    for sev_name, count in by_severity.items():
+        if count > 0 and SEVERITY_RANK[sev_name] <= threshold_rank:
+            return True
+    return False
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Deterministic security, API vulnerability, AI-slop, performance/SEO, and UI/UX pre-scanner."
+    )
+    parser.add_argument("repo_root", nargs="?", default=".", help="Path to target repository root")
+    parser.add_argument(
+        "--format",
+        choices=("markdown", "json"),
+        default="markdown",
+        help="Output format (default: markdown)",
+    )
+    parser.add_argument(
+        "--fail-on",
+        choices=("none", "critical", "high", "medium", "low"),
+        default="none",
+        help="Exit with code 1 if any finding meets or exceeds this severity (ideal for CI/CD PR gates)",
+    )
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        help="Glob path pattern to exclude (repeatable; combined with .slopignore)",
+    )
+    parser.add_argument(
+        "--max-findings",
+        type=int,
+        default=250,
+        help="Maximum number of leads to emit (default: 250)",
+    )
+    args = parser.parse_args(argv)
+
+    root = Path(args.repo_root).resolve()
+    if not root.exists() or not root.is_dir():
+        print(f"Error: target path does not exist or is not a directory: {root}", file=sys.stderr)
+        return 2
+
+    ignore_patterns = load_ignore_patterns(root, args.exclude)
+    report = scan_repository(root, max_findings=max(1, args.max_findings), ignore_patterns=ignore_patterns)
+    if args.format == "json":
+        print(json.dumps(report, indent=2))
+    else:
+        print(format_markdown(report))
+
+    if exceeds_fail_threshold(report["summary"]["by_severity"], args.fail_on):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
