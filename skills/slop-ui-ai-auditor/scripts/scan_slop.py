@@ -309,7 +309,7 @@ LINE_RULES: List[PatternRule] = [
         pattern=re.compile(
             r"""\b(?:sendFile|download|readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|"""
             r"""appendFile|appendFileSync|unlink|unlinkSync|rmSync|open|send_file|FileResponse|path\.join|path\.resolve|os\.path\.join)"""
-            r"""\s*\([^\n]*\b(?:req|request)\.(?:query|params|body|args|form|values|files)\b"""
+            r"""\s*\((?![^\n]*\broot\s*:)[^\n]*\b(?:req|request)\.(?:query|params|body|args|form|values|files)\b"""
         ),
         extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
     ),
@@ -943,6 +943,387 @@ def analyze_js_ts_multiline(rel: str, content: str, lines: List[str]) -> List[Fi
     return hits
 
 
+# ---------------------------------------------------------------------------
+# Request-input variable tracking (lightweight, per-file, flow-ordered taint)
+# ---------------------------------------------------------------------------
+# Finds variables assigned from request input (`req.query`, `request.args`, ...),
+# follows them through further assignments, and reports when one reaches a risky
+# call (outbound URL, filesystem path, shell, CORS header, redirect). Direct use
+# of request input in those calls is reported too, so the line rules and this
+# pass agree; duplicates on the same line are dropped by the caller.
+
+TAINT_JS_EXTS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
+
+REQUEST_SOURCE_RE = re.compile(
+    r"(?<![\w$.])(?:req|request|ctx(?:\.request)?)\s*\.\s*"
+    r"(?:query|params|body|headers|cookies|args|form|values|json|files|data|GET|POST|FILES|COOKIES|"
+    r"get_json|query_params|path_params)\b"
+    r"|(?<![\w$.])event\.(?:body|queryStringParameters|pathParameters)\b"
+    r"|\bsearchParams\.get\s*\("
+)
+
+SANITIZER_RE = re.compile(
+    r"(?<![\w$])(?:path\.basename|os\.path\.basename|secure_filename|parseInt|parseFloat|Number|int|float|bool|"
+    r"encodeURIComponent|quote|shlex\.quote|uuid\.UUID|is[A-Z_]\w*|validate\w*|sanitize\w*|allow\w*|ALLOW\w*|"
+    r"\w*[sS]chema\.(?:safe)?[pP]arse|[\w$.]+\.(?:has|includes))\s*\("
+)
+
+JS_DECL_RE = re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=(?![=>])(.*)$")
+JS_DESTRUCT_RE = re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s*\{([^}]*)\}\s*(?::[^=]+?)?=(?![=>])(.*)$")
+JS_REASSIGN_RE = re.compile(r"^\s*([A-Za-z_$][\w$]*)\s*\+?=(?![=>])(.*)$")
+PY_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?::[^=]+)?\+?=(?!=)(.*)$")
+PY_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+\w+")
+
+
+@dataclass(frozen=True)
+class TaintSink:
+    rule_id: str
+    severity: str
+    category: str
+    message: str
+    pattern: Pattern[str]
+    first_arg_only: bool = True
+    until_eol: bool = False
+    require: Optional[Pattern[str]] = None
+    skip_if: Optional[Pattern[str]] = None
+    skip_if_raw: Optional[Pattern[str]] = None  # checked against the original (unblanked) argument text
+
+
+# Redirects to a fixed same-site path ("/user/" + id) or a url_for(...) target are not open redirects.
+SAME_SITE_REDIRECT_RE = re.compile(r"""^\s*(?:(?:f|F)?["'`]/(?![/\\])|url_for\s*\(|reverse\s*\()""")
+
+
+JS_TAINT_SINKS: List[TaintSink] = [
+    TaintSink(
+        "ssrf-user-controlled-url", "Critical", "Security & API",
+        "Outbound request URL comes from request input{via} (SSRF); validate scheme and host against an allowlist",
+        re.compile(r"(?<![\w$.])(?:fetch|got|needle|request|axios(?:\.(?:get|post|put|patch|delete|head|request))?|https?\.(?:get|request)|superagent\.(?:get|post))\s*\("),
+    ),
+    TaintSink(
+        "path-traversal-user-input", "Critical", "Security & API",
+        "Filesystem path comes from request input{via}; resolve and confine it to an allowed base directory",
+        re.compile(r"(?<![\w$])(?:(?:res|reply)\.(?:sendFile|download)|(?:fs\.(?:promises\.)?|fsp\.)?(?:readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rm|rmSync|readdir|readdirSync)|path\.(?:join|resolve))\s*\("),
+        first_arg_only=False,
+        skip_if=re.compile(r"\broot\s*:"),
+    ),
+    TaintSink(
+        "shell-command-interpolation", "Critical", "Security & API",
+        "Shell command comes from request input{via}; use `execFile`/`spawn` with an argv array",
+        re.compile(r"(?:(?<![\w$.])|\b(?:child_process|childProcess|cp)\.)exec(?:Sync)?\s*\("),
+    ),
+    TaintSink(
+        "reflected-cors-origin", "High", "Security & API",
+        "CORS header echoes the request Origin{via}; check it against an explicit allowlist first",
+        re.compile(r"\.(?:setHeader|header|set)\s*\(\s*[\"'`]Access-Control-Allow-Origin[\"'`]\s*,", re.IGNORECASE),
+    ),
+    TaintSink(
+        "open-redirect-user-input", "Medium", "Security & API",
+        "Redirect target comes from request input{via} (open redirect); allow only relative paths or known hosts",
+        re.compile(r"(?<![\w$])(?:res|reply|ctx)\.redirect\s*\("),
+        first_arg_only=False,
+        skip_if_raw=SAME_SITE_REDIRECT_RE,
+    ),
+]
+
+PY_TAINT_SINKS: List[TaintSink] = [
+    TaintSink(
+        "ssrf-user-controlled-url", "Critical", "Security & API",
+        "Outbound request URL comes from request input{via} (SSRF); validate scheme and host against an allowlist",
+        re.compile(r"(?<![\w.])(?:requests\.(?:get|post|put|patch|delete|head|request)|httpx\.(?:get|post|put|patch|delete|request)|(?:urllib\.request\.)?urlopen|\w*session\.(?:get|post|put|delete|request))\s*\("),
+    ),
+    TaintSink(
+        "path-traversal-user-input", "Critical", "Security & API",
+        "Filesystem path comes from request input{via}; resolve and confine it to an allowed base directory",
+        re.compile(r"(?<![\w.])(?:open|send_file|FileResponse|os\.path\.join|os\.remove|os\.unlink|os\.listdir|shutil\.\w+|Path)\s*\("),
+        first_arg_only=False,
+    ),
+    TaintSink(
+        "shell-command-interpolation", "Critical", "Security & API",
+        "Shell command comes from request input{via}; pass an argv list without `shell=True`",
+        re.compile(r"(?<![\w.])(?:os\.system|os\.popen|subprocess\.(?:run|call|Popen|check_output|check_call))\s*\("),
+        first_arg_only=False,
+        require=re.compile(r"os\.(?:system|popen)|shell\s*=\s*True"),
+    ),
+    TaintSink(
+        "reflected-cors-origin", "High", "Security & API",
+        "CORS header echoes the request Origin{via}; check it against an explicit allowlist first",
+        re.compile(r"\bheaders\s*\[\s*[\"']Access-Control-Allow-Origin[\"']\s*\]\s*=", re.IGNORECASE),
+        until_eol=True,
+    ),
+    TaintSink(
+        "open-redirect-user-input", "Medium", "Security & API",
+        "Redirect target comes from request input{via} (open redirect); allow only relative paths or known hosts",
+        re.compile(r"(?<![\w.])(?:redirect|RedirectResponse|HttpResponseRedirect)\s*\("),
+        first_arg_only=False,
+        skip_if_raw=SAME_SITE_REDIRECT_RE,
+    ),
+]
+
+
+def _blank_non_code(source: str, python: bool) -> str:
+    """Blank comments and string-literal text (keeping newlines and offsets) while keeping
+    the code inside JS template `${...}` and Python f-string `{...}` interpolations."""
+    out = list(source)
+    n = len(source)
+
+    def blank(a: int, b: int) -> None:
+        for k in range(a, min(b, n)):
+            if out[k] != "\n":
+                out[k] = " "
+
+    def skip_code(i: int, stop_brace: bool) -> int:
+        depth = 0
+        while i < n:
+            ch = source[i]
+            if stop_brace:
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    if depth == 0:
+                        return i
+                    depth -= 1
+            if python and ch == "#":
+                j = source.find("\n", i)
+                j = n if j == -1 else j
+                blank(i, j)
+                i = j
+                continue
+            if not python and source.startswith("//", i):
+                j = source.find("\n", i)
+                j = n if j == -1 else j
+                blank(i, j)
+                i = j
+                continue
+            if not python and source.startswith("/*", i):
+                j = source.find("*/", i + 2)
+                j = n if j == -1 else j + 2
+                blank(i, j)
+                i = j
+                continue
+            if not python and ch == "/":
+                k = i - 1
+                while k >= 0 and source[k] in " \t":
+                    k -= 1
+                if k < 0 or source[k] in "(,=:[!&|?{};\n":
+                    j = i + 1
+                    in_class = False
+                    while j < n and source[j] != "\n":
+                        if source[j] == "\\":
+                            j += 2
+                            continue
+                        if source[j] == "[":
+                            in_class = True
+                        elif source[j] == "]":
+                            in_class = False
+                        elif source[j] == "/" and not in_class:
+                            break
+                        j += 1
+                    if j < n and source[j] == "/":
+                        blank(i + 1, j)
+                        i = j + 1
+                        continue
+            if ch == "`" and not python:
+                i = skip_string(i, "`", template=True)
+                continue
+            if ch in "\"'":
+                fmt = False
+                if python:
+                    k = i - 1
+                    while k >= 0 and source[k].isalpha() and i - k <= 2:
+                        if source[k] in "fF":
+                            fmt = True
+                        k -= 1
+                i = skip_string(i, ch, template=fmt)
+                continue
+            i += 1
+        return i
+
+    def skip_string(i: int, quote: str, template: bool) -> int:
+        triple = python and source.startswith(quote * 3, i)
+        closer = quote * 3 if triple else quote
+        j = i + len(closer)
+        start_text = j
+        while j < n:
+            ch = source[j]
+            if ch == "\\":
+                j += 2
+                continue
+            if source.startswith(closer, j):
+                blank(start_text, j)
+                return j + len(closer)
+            if not triple and quote != "`" and ch == "\n":
+                blank(start_text, j)
+                return j
+            if template and quote == "`" and source.startswith("${", j):
+                blank(start_text, j)
+                end = skip_code(j + 2, True)
+                j = end + 1
+                start_text = j
+                continue
+            if template and python and ch == "{":
+                if source.startswith("{{", j):
+                    j += 2
+                    continue
+                blank(start_text, j)
+                end = skip_code(j + 1, True)
+                j = end + 1
+                start_text = j
+                continue
+            j += 1
+        blank(start_text, n)
+        return n
+
+    skip_code(0, False)
+    return "".join(out)
+
+
+def _extract_args(code: str, start: int, first_arg_only: bool, until_eol: bool) -> str:
+    """Return call-argument text from `start` (just after the opening paren) to the matching close."""
+    depth = 0
+    j = start
+    limit = min(len(code), start + 800)
+    while j < limit:
+        ch = code[j]
+        if until_eol and ch == "\n" and depth == 0:
+            break
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch == "," and depth == 0 and first_arg_only:
+            break
+        j += 1
+    return code[start:j]
+
+
+def _name_re(name: str) -> Pattern[str]:
+    return re.compile(r"(?<![\w$.])" + re.escape(name) + r"(?![\w$])")
+
+
+def analyze_request_taint(rel: str, content: str, lines: List[str], ext: str) -> List[Finding]:
+    python = ext == ".py"
+    if not python and ext not in TAINT_JS_EXTS:
+        return []
+    if not REQUEST_SOURCE_RE.search(content):
+        return []  # cheap pre-check on the raw text before tokenizing
+    code = _blank_non_code(content, python)
+    if not REQUEST_SOURCE_RE.search(code):
+        return []
+    code_lines = code.split("\n")
+    line_starts = [0]
+    for ln in code_lines[:-1]:
+        line_starts.append(line_starts[-1] + len(ln) + 1)
+
+    def rhs_from(idx: int, first: str) -> str:
+        """Join continuation lines while brackets stay open (max 6 lines)."""
+        text = first
+        k = idx
+        while k + 1 < len(code_lines) and k - idx < 6:
+            opened = sum(text.count(c) for c in "([{") - sum(text.count(c) for c in ")]}")
+            if text.strip() and opened <= 0 and not text.rstrip().endswith(("+", "\\", "=", "?", ":", "||", "&&", "??")):
+                break
+            k += 1
+            text += "\n" + code_lines[k]
+        return text
+
+    tainted: Dict[str, int] = {}
+    sinks = PY_TAINT_SINKS if python else JS_TAINT_SINKS
+    hits: List[Finding] = []
+
+    def first_tainted(expr: str) -> Optional[str]:
+        """Return "" for direct request input, a variable name for tracked input, or None."""
+        if REQUEST_SOURCE_RE.search(expr):
+            return ""
+        for name in tainted:
+            if _name_re(name).search(expr):
+                return name
+        return None
+
+    for idx, ln in enumerate(code_lines):
+        if python and PY_DEF_RE.match(ln):
+            tainted.clear()
+            continue
+        raw = lines[idx] if idx < len(lines) else ""
+
+        # 1) Sinks on this line, using the taint state *before* this line's assignment.
+        for sink in sinks:
+            for m in sink.pattern.finditer(raw):
+                abs_start = line_starts[idx] + m.start()
+                if abs_start >= len(code) or code[abs_start] == " ":
+                    continue  # match sits inside a comment or string literal
+                args = _extract_args(code, line_starts[idx] + m.end(), sink.first_arg_only, sink.until_eol)
+                full_call = code[abs_start: line_starts[idx] + m.end()] + args
+                if sink.require and not sink.require.search(full_call):
+                    continue
+                if sink.skip_if and sink.skip_if.search(args):
+                    continue
+                args_start = line_starts[idx] + m.end()
+                if sink.skip_if_raw and sink.skip_if_raw.search(content[args_start: args_start + len(args)]):
+                    continue
+                name = first_tainted(args)
+                if name is None:
+                    continue
+                via = f" via `{name}` (assigned from request input on line {tainted[name]})" if name else ""
+                hits.append(
+                    Finding(
+                        severity=sink.severity,
+                        category=sink.category,
+                        rule_id=sink.rule_id,
+                        file=rel,
+                        line=idx + 1,
+                        message=sink.message.format(via=via),
+                        snippet=raw.strip()[:120],
+                    )
+                )
+                break
+
+        # 2) Assignments: track variables that receive request input.
+        targets: List[str] = []
+        rhs = ""
+        is_decl = False
+        if python:
+            m = PY_ASSIGN_RE.match(ln)
+            if m and not ln.rstrip().endswith(","):  # skip keyword arguments in multi-line calls
+                targets = [t.strip() for t in m.group(1).split(",")]
+                rhs = rhs_from(idx, m.group(2))
+        else:
+            m = JS_DESTRUCT_RE.match(ln)
+            if m:
+                for part in m.group(1).split(","):
+                    part = part.strip().lstrip(".").strip()
+                    if not part:
+                        continue
+                    alias = part.split(":", 1)[1] if ":" in part else part
+                    alias = alias.split("=", 1)[0].strip()
+                    if re.fullmatch(r"[A-Za-z_$][\w$]*", alias):
+                        targets.append(alias)
+                rhs = rhs_from(idx, m.group(2))
+                is_decl = True
+            else:
+                m = JS_DECL_RE.match(ln)
+                if m:
+                    targets = [m.group(1)]
+                    rhs = rhs_from(idx, m.group(2))
+                    is_decl = True
+                else:
+                    m = JS_REASSIGN_RE.match(ln)
+                    if m and m.group(1) not in {"return", "yield", "await", "typeof"}:
+                        targets = [m.group(1)]
+                        rhs = rhs_from(idx, m.group(2))
+        if not targets:
+            continue
+        source = None if SANITIZER_RE.search(rhs) else first_tainted(rhs)
+        for t in targets:
+            if source is not None:
+                tainted[t] = idx + 1
+            elif is_decl and t in tainted:
+                # A fresh declaration with a clean value starts a new variable.
+                del tainted[t]
+    return hits
+
+
 def scan_repository(
     root: Path,
     max_findings: int = 250,
@@ -1088,10 +1469,20 @@ def scan_repository(
                 )
 
         # Heuristic: fetch() calls without AbortController/signal/timeout
-        if ext in {".ts", ".tsx", ".js", ".jsx"} and re.search(r"\bfetch\s*\(", content):
+        # (comments and string text are blanked first so mentions of fetch() don't count)
+        fetch_code = (
+            _blank_non_code(content, False)
+            if ext in {".ts", ".tsx", ".js", ".jsx"} and "fetch" in content
+            else ""
+        )
+        if fetch_code and re.search(r"\bfetch\s*\(", fetch_code):
             if not re.search(r"(?:AbortController|AbortSignal|signal\s*:|timeout)", content):
                 first_fetch = next(
-                    (idx for idx, ln in enumerate(lines, 1) if re.search(r"\bfetch\s*\(", ln)),
+                    (
+                        idx
+                        for idx, ln in enumerate(fetch_code.split("\n"), 1)
+                        if re.search(r"\bfetch\s*\(", ln)
+                    ),
                     1,
                 )
                 findings.append(
@@ -1183,6 +1574,19 @@ def scan_repository(
                         break
             if len(findings) >= max_findings:
                 break
+
+        # Request-input variable tracking (drops hits a line rule already reported)
+        if len(findings) < max_findings and ext in TAINT_JS_EXTS | {".py"}:
+            already = {(f.line, f.rule_id) for f in findings if f.file == rel}
+            shell_lines = {f.line for f in findings if f.file == rel and f.rule_id in {"command-eval-sink", "ast-py-subprocess-shell"}}
+            for taint_hit in analyze_request_taint(rel, content, lines, ext):
+                if (taint_hit.line, taint_hit.rule_id) in already:
+                    continue
+                if taint_hit.rule_id == "shell-command-interpolation" and taint_hit.line in shell_lines:
+                    continue
+                findings.append(taint_hit)
+                if len(findings) >= max_findings:
+                    break
         if len(findings) >= max_findings:
             break
 
