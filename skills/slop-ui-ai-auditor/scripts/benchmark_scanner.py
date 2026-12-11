@@ -40,6 +40,8 @@ class FixtureCase:
     extra_files: Tuple[Tuple[str, str], ...] = ()
     # When set, the expected rule must be reported in this file (where the sink is).
     expected_file: Optional[str] = None
+    # When set, the expected rule must be reported at this exact severity.
+    expected_severity: Optional[str] = None
 
 
 FIXTURES: List[FixtureCase] = [
@@ -1272,6 +1274,75 @@ FIXTURES: List[FixtureCase] = [
         content='def go(request):\n    dest = request.args["next"]\n    # slop-ignore: open-redirect-user-input verified by gateway allowlist\n    return redirect(dest)\n',
         description='Python slop-ignore comment with an explicit reason suppresses the finding',
     ),
+    # --- Precision Refinements: JS Header Severity & Sequelize ORM Operator Injection ---
+    FixtureCase(
+        case_id='header-value-low-js',
+        category='Precision Refinements',
+        kind='must_catch',
+        filename='server/hdr_val.ts',
+        expected_rule='header-injection-user-input',
+        expected_severity='Low',
+        content="app.get('/u', (req, res) => {\n  res.setHeader('X-User', req.query.name);\n  res.json({ ok: true });\n});\n",
+        description='JS header value from request input reports Low severity (Node rejects CR/LF)',
+    ),
+    FixtureCase(
+        case_id='header-name-high-js',
+        category='Precision Refinements',
+        kind='must_catch',
+        filename='server/hdr_name.ts',
+        expected_rule='header-injection-user-input',
+        expected_severity='High',
+        content="app.get('/h', (req, res) => {\n  res.setHeader(req.query.h, 'x');\n  res.json({ ok: true });\n});\n",
+        description='JS header name from request input stays High severity',
+    ),
+    FixtureCase(
+        case_id='header-location-medium-js',
+        category='Precision Refinements',
+        kind='must_catch',
+        filename='server/hdr_loc.ts',
+        expected_rule='header-injection-user-input',
+        expected_severity='Medium',
+        content="app.get('/r', (req, res) => {\n  res.setHeader('Location', req.query.next);\n  res.status(302).end();\n});\n",
+        description='JS Location header value from request input reports Medium severity',
+    ),
+    FixtureCase(
+        case_id='safe-header-count-js',
+        category='Precision Refinements',
+        kind='must_ignore',
+        filename='server/hdr_count_safe.ts',
+        expected_rule=None,
+        content="app.get('/items', (req, res) => {\n  const items = [1, 2, 3];\n  res.setHeader('X-Count', String(items.length));\n  res.json(items);\n});\n",
+        description='Non-request header value String(items.length) must be ignored',
+    ),
+    FixtureCase(
+        case_id='orm-operator-where-js',
+        category='Precision Refinements',
+        kind='must_catch',
+        filename='server/orm_user.ts',
+        expected_rule='orm-operator-injection-user-input',
+        expected_severity='Medium',
+        content="app.post('/login', async (req, res) => {\n  const user = await db.User.find({ where: { login: req.body.login } });\n  res.json(user);\n});\n",
+        description='Sequelize/ORM where clause with uncoerced request input reports orm-operator-injection-user-input at Medium',
+    ),
+    FixtureCase(
+        case_id='safe-orm-operator-where-js',
+        category='Precision Refinements',
+        kind='must_ignore',
+        filename='server/orm_user_safe.ts',
+        expected_rule=None,
+        content="app.post('/login', async (req, res) => {\n  const user = await db.User.find({ where: { login: String(req.body.login) } });\n  res.json(user);\n});\n",
+        description='Sequelize/ORM where clause with String() cast must be ignored',
+    ),
+    FixtureCase(
+        case_id='nosql-mongo-raw-body-js',
+        category='Precision Refinements',
+        kind='must_catch',
+        filename='server/mongo_user.ts',
+        expected_rule='nosql-injection-user-input',
+        expected_severity='High',
+        content="app.post('/find', async (req, res) => {\n  const user = await User.findOne(req.body);\n  res.json(user);\n});\n",
+        description='Mongo-style User.findOne(req.body) without where stays nosql-injection-user-input at High',
+    ),
 ]
 
 
@@ -1294,12 +1365,14 @@ def run_accuracy_suite() -> Dict[str, object]:
             matched_rules = sorted({str(item["rule_id"]) for item in report["findings"]})
 
             if case.kind == "must_catch":
-                passed = case.expected_rule in matched_rules
-                if passed and case.expected_file:
-                    passed = any(
-                        item["rule_id"] == case.expected_rule and item["file"] == case.expected_file
-                        for item in report["findings"]
-                    )
+                matching = [
+                    item
+                    for item in report["findings"]
+                    if item["rule_id"] == case.expected_rule
+                    and (not case.expected_file or item["file"] == case.expected_file)
+                    and (not case.expected_severity or item["severity"] == case.expected_severity)
+                ]
+                passed = len(matching) > 0
                 if passed:
                     tp += 1
                 else:

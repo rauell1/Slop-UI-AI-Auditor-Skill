@@ -17,6 +17,7 @@ import {
   type TaintAnalysis,
   type TaintTraceStep,
 } from './requestTaint';
+import rulesJson from '../../skills/slop-ui-ai-auditor/rules/rules.json';
 
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low';
 
@@ -127,252 +128,33 @@ const MAX_UPLOAD_FILE_BYTES = 512 * 1024;
 const DUPLICATE_NAME_RE =
   /(?:^|[._-])(v2|v3|old|bak|backup|copy|legacy|temp|tmp|new|unused)(?:[._-]|$)/i;
 
-// Structural SQL statement start: requires a column list or table name so English
-// prose such as "Select a file from the list" does not match.
-const SQL_STATEMENT = String.raw`(?:SELECT\s+(?:DISTINCT\s+)?(?:\*|[\w.*()]+(?:\s+AS\s+\w+)?(?:\s*,\s*[\w.*()]+(?:\s+AS\s+\w+)?)*)\s+FROM\s|INSERT\s+INTO\s|UPDATE\s+[\w.]+\s+SET\s|DELETE\s+FROM\s)`;
+interface JsonLineRule {
+  rule_id: string;
+  severity: Severity;
+  category: string;
+  message: string;
+  remediation: string;
+  pattern: string;
+  ts_pattern?: string;
+  flags?: string;
+  extensions?: string[];
+  ts_extensions?: string[];
+  engine?: string;
+}
 
-const LINE_RULES: RuleDefinition[] = [
-  // --- Security & API Vulnerabilities ---
-  {
-    ruleId: 'secret-literal',
-    severity: 'Critical',
-    category: 'Security & API',
-    message: 'Possible hardcoded API key or provider secret literal',
-    remediation: 'Move credentials to server-side environment variables and rotate any exposed key immediately.',
-    pattern: /(?:sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|ghp_[A-Za-z0-9]{36}|AKIA[0-9A-Z]{16})/,
-  },
-  {
-    ruleId: 'client-secret-env',
-    severity: 'Critical',
-    category: 'Security & API',
-    message: 'Secret-like environment variable exposed with a client-public prefix',
-    remediation: 'Route privileged API calls through a backend or edge proxy using server-only environment variables.',
-    pattern: /\b(?:VITE|NEXT_PUBLIC|PUBLIC|REACT_APP)_[A-Z0-9_]*(?:SECRET|PRIVATE_KEY|API_KEY|SERVICE_ROLE)\b/,
-  },
-  {
-    ruleId: 'sql-string-interpolation',
-    severity: 'Critical',
-    category: 'Security & API',
-    message: 'Possible SQL query string interpolation or concatenation',
-    remediation: 'Use parameterized queries or prepared statements (`$1`, `?`, or typed ORM query builders) exclusively.',
-    pattern: new RegExp(
-      String.raw`(?:\.(?:query|execute|raw)\s*\(\s*\x60[^\x60]*\$\{` +
-        String.raw`|(["'])\s*${SQL_STATEMENT}(?:(?!\1).)*\1\s*\+(?!\s*["'\x60])` +
-        String.raw`|\x60[^\x60]*\b${SQL_STATEMENT}[^\x60]*\$\{` +
-        String.raw`|\bf(["'])(?:(?!\2).)*\b${SQL_STATEMENT}(?:(?!\2).)*\{` +
-        String.raw`|(["'])\s*${SQL_STATEMENT}(?:(?!\3).)*\3\s*(?:%|\.format\s*\())`,
-      'i',
-    ),
-    extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py'],
-  },
-  {
-    ruleId: 'shell-command-interpolation',
-    severity: 'Critical',
-    category: 'Security & API',
-    message: 'Shell command built from interpolated or concatenated input',
-    remediation: 'Use `execFile`/`spawn` with an argv array (no shell) and validate each argument against an allowlist.',
-    pattern:
-      /(?:(?<![.\w$])|\b(?:child_process|childProcess|cp)\.)exec\s*\(\s*(?:`[^`]*\$\{|(["'])(?:(?!\1).)*\1\s*\+|[A-Za-z_$][\w$.]*\s*\+)/,
-    extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'],
-  },
-  {
-    ruleId: 'path-traversal-user-input',
-    severity: 'Critical',
-    category: 'Security & API',
-    message: 'Filesystem path built from request input (path traversal)',
-    remediation: 'Resolve the path, confirm it stays inside an allowed base directory, and reject `..` segments and absolute paths.',
-    pattern:
-      /\b(?:sendFile|download|readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|open|send_file|FileResponse|path\.join|path\.resolve|os\.path\.join)\s*\((?![^\n]*\b(?:root\s*:|basename\s*\(|secure_filename\s*\())[^\n]*\b(?:req|request)\.(?:query|params|body|args|form|values|files)\b/,
-    extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py'],
-  },
-  {
-    ruleId: 'ssrf-user-controlled-url',
-    severity: 'Critical',
-    category: 'Security & API',
-    message: 'Outbound request URL taken directly from request input (SSRF)',
-    remediation: 'Parse the URL, allow only `https:`, check the host against an allowlist, and block private/link-local IP ranges.',
-    pattern:
-      /\b(?:fetch|(?:got|needle|request|axios|superagent)(?:\.(?:get|post|put|patch|delete|head|request))?|https?\.(?:get|request)|requests\.(?:get|post|put|patch|delete|head|request)|httpx\.(?:get|post|put|patch|delete|request)|urlopen)\s*\(\s*(?:`\$\{\s*)?(?:req|request)\.(?:query|params|body|args|form|values|json)\b/,
-    extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py'],
-  },
-  {
-    ruleId: 'reflected-cors-origin',
-    severity: 'High',
-    category: 'Security & API',
-    message: 'CORS reflects any request Origin (often with credentials)',
-    remediation: 'Compare the Origin against an explicit allowlist before echoing it, and never combine reflection with credentials.',
-    pattern:
-      /(?:Access-Control-Allow-Origin["'`]\]?\s*[,:=]\s*(?:req|request)\.(?:headers|header|get)\b[^\n]*origin|\borigin\s*:\s*\(?\s*\w+\s*,\s*(\w+)\s*\)?\s*=>\s*\1\s*\(\s*null\s*,\s*(?:true|\w+)\s*\)|\bCORS\s*\(\s*\w+\s*,(?![^\n]*\b(?:origins|resources)\s*=)[^\n]*supports_credentials\s*=\s*True)/i,
-    extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py'],
-  },
-  {
-    ruleId: 'debug-mode-enabled',
-    severity: 'High',
-    category: 'Security & API',
-    message: 'Debug mode hard-enabled (exposes stack traces and debug consoles in production)',
-    remediation: 'Drive debug mode from an environment variable that defaults to off in production.',
-    pattern: /(?:\.run\s*\([^\n]*\bdebug\s*=\s*True\b|^\s*DEBUG\s*=\s*True\b)/,
-    extensions: ['.py'],
-  },
-  {
-    ruleId: 'command-eval-sink',
-    severity: 'Critical',
-    category: 'Security & API',
-    message: 'Dynamic eval or shell execution sink detected',
-    remediation: 'Avoid `eval`/`new Function` and shell execution; if invoking binaries, pass argument arrays with strict allowlists.',
-    pattern:
-      /(?:\beval\s*\(|\bnew\s+Function\s*\(|\bexecSync\s*\(|\bchild_process\b[^\n]*\bexec\s*\(|\bos\.system\s*\(|shell\s*=\s*True\b)/,
-    extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py'],
-  },
-  {
-    ruleId: 'hardcoded-auth-secret-fallback',
-    severity: 'Critical',
-    category: 'Security & API',
-    message: 'Weak hardcoded fallback for JWT or session signing secret',
-    remediation: 'Require a high-entropy server environment variable (or secure runtime random key in dev) with zero hardcoded literal fallbacks.',
-    pattern:
-      /(?:JWT_SECRET|SESSION_SECRET|AUTH_SECRET|COOKIE_SECRET)\s*(?:\|\||\?\?)\s*["'`][^"'`]+["'`]/,
-    extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py'],
-  },
-  {
-    ruleId: 'wildcard-cors',
-    severity: 'High',
-    category: 'Security & API',
-    message: 'Wildcard CORS policy detected on API surface',
-    remediation: 'Restrict CORS to an explicit allowlist of trusted origins; never use `*` on authenticated or credentialed endpoints.',
-    pattern:
-      /(?:Access-Control-Allow-Origin["'`]?\s*[,:]\s*["'`]\*["'`]|\bcors\s*\(\s*\)|\borigin\s*:\s*(?:["'`]\*["'`]|true\b))/,
-    extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.toml', '.json'],
-  },
-  {
-    ruleId: 'dangerous-html',
-    severity: 'High',
-    category: 'Security & API',
-    message: 'Raw HTML injection sink found; verify strict sanitization (especially for AI or user output)',
-    remediation: 'Render safe native components or sanitize untrusted HTML/Markdown with a vetted sanitizer before injection.',
-    pattern: /(?:dangerouslySetInnerHTML|v-html\s*=|\{@html\b|innerHTML\s*=|document\.write\s*\()/,
-  },
-  {
-    ruleId: 'unsafe-js-url',
-    severity: 'High',
-    category: 'Security & API',
-    message: 'Possible `javascript:` URI scheme detected in link or media attribute',
-    remediation: 'Validate dynamic URLs and restrict schemes strictly to `https:` and `http:`.',
-    pattern: /(?:href|src)\s*=\s*["'`]\s*javascript:/i,
-    extensions: ['.ts', '.tsx', '.js', '.jsx', '.vue', '.svelte', '.html'],
-  },
-  {
-    ruleId: 'localstorage-token',
-    severity: 'High',
-    category: 'Security & API',
-    message: 'Auth/session token stored in browser storage (`localStorage`/`sessionStorage`)',
-    remediation: 'Keep bearer tokens in memory or use `HttpOnly; Secure` session cookies with CSRF/Origin protection.',
-    pattern:
-      /\b(?:localStorage|sessionStorage)\.setItem\s*\(\s*["'`][^"'`]*(?:token|jwt|auth|session)[^"'`]*["'`]/i,
-    extensions: ['.ts', '.tsx', '.js', '.jsx', '.vue', '.svelte'],
-  },
-  {
-    ruleId: 'tls-verification-disabled',
-    severity: 'High',
-    category: 'Security & API',
-    message: 'TLS certificate verification explicitly disabled',
-    remediation: 'Re-enable TLS verification so outbound API and database traffic cannot be intercepted.',
-    pattern:
-      /(?:NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*["'`]?0|rejectUnauthorized\s*:\s*false|verify\s*=\s*False)/,
-  },
-  // --- AI Slop & Broken Fixes ---
-  {
-    ruleId: 'empty-catch',
-    severity: 'High',
-    category: 'Broken Fix',
-    message: 'Empty catch/except block silently swallows runtime or API failures',
-    remediation: 'Handle the failure explicitly: surface actionable user feedback, log structured context, or return an accurate error status.',
-    pattern: /(?:catch\s*(?:\([^)]*\))?\s*\{\s*\}|except(?:\s+\w+)?\s*:\s*pass\b)/,
-  },
-  {
-    ruleId: 'noop-handler',
-    severity: 'High',
-    category: 'AI Slop',
-    message: 'No-op UI event handler detected (dead click or half-wired fix)',
-    remediation: 'Wire the handler to real state/mutation logic or remove the dead control from the UI.',
-    pattern:
-      /\bon[A-Z][A-Za-z]+\s*=\s*\{\s*(?:\(\s*[^)]*\s*\)\s*=>\s*(?:\{\s*\}|null|undefined)|function\s*\([^)]*\)\s*\{\s*\})\s*\}/,
-    extensions: ['.tsx', '.jsx', '.ts', '.js', '.vue', '.svelte'],
-  },
-  {
-    ruleId: 'focus-outline-removed',
-    severity: 'High',
-    category: 'UI/UX & A11y',
-    message: 'Focus outline removed without a visible `:focus-visible` or `focus:ring` replacement',
-    remediation: 'Pair `outline-none` with an accessible focus ring such as `focus-visible:ring-2 focus-visible:ring-slate-900`.',
-    pattern: /\boutline-none\b(?![^\n]*(?:focus-visible|focus:ring))/,
-    extensions: ['.tsx', '.jsx', '.vue', '.svelte', '.html', '.css', '.scss'],
-  },
-  {
-    ruleId: 'stale-model-id',
-    severity: 'Medium',
-    category: 'AI Integration',
-    message: 'Potentially stale or deprecated LLM model identifier',
-    remediation: 'Update to a current supported model ID stored in a single centralized config constant.',
-    pattern:
-      /["'`](?:gpt-3\.5-turbo[^"'`]*|text-davinci-[^"'`]*|gemini-1\.0-[^"'`]*|gemini-pro|claude-2(?:\.\d)?|claude-instant-[^"'`]*)["'`]/,
-  },
-  {
-    ruleId: 'type-escape-hatch',
-    severity: 'Medium',
-    category: 'Broken Fix',
-    message: 'Type safety escape hatch (`as any`, `@ts-ignore`, `# type: ignore`) may hide contract drift',
-    remediation: 'Replace the escape hatch with explicit interfaces and runtime schema validation (e.g. Zod or Pydantic).',
-    pattern: /(?:\bas\s+any\b|@ts-ignore\b|@ts-nocheck\b|#\s*type:\s*ignore\b)/,
-    extensions: ['.ts', '.tsx', '.py'],
-  },
-  {
-    ruleId: 'todo-stub',
-    severity: 'Medium',
-    category: 'AI Slop',
-    message: 'Leftover TODO/FIXME/HACK or unimplemented stub marker',
-    remediation: 'Finish the missing implementation or remove obsolete scaffolding before shipping.',
-    pattern: /(?:\b(?:TODO|FIXME|HACK|XXX)\b|NotImplementedError|not\s+implemented\s+yet)/i,
-  },
-  {
-    ruleId: 'placeholder-copy',
-    severity: 'Medium',
-    category: 'AI Slop',
-    message: 'Placeholder copy or mock constant detected in source',
-    remediation: 'Replace mock fixtures with real data wiring and explicit empty/error states.',
-    pattern:
-      /(?:\blorem\s+ipsum\b|\bcoming\s+soon\b|\b(?:MOCK|DUMMY|FAKE)_[A-Z0-9_]+\b|placeholder\.com|via\.placeholder\.com)/i,
-  },
-  {
-    ruleId: 'browser-alert-dialog',
-    severity: 'Medium',
-    category: 'UI/UX & A11y',
-    message: 'Blocking browser alert/confirm/prompt call detected',
-    remediation: 'Replace with an accessible in-app confirmation dialog or inline feedback banner.',
-    pattern: /\bwindow\.(?:alert|confirm|prompt)\s*\(/,
-    extensions: ['.ts', '.tsx', '.js', '.jsx', '.vue', '.svelte'],
-  },
-  // --- Performance & SEO ---
-  {
-    ruleId: 'img-missing-alt',
-    severity: 'Medium',
-    category: 'Performance & SEO',
-    message: '`<img>` element appears to be missing an `alt` attribute',
-    remediation: 'Add a descriptive `alt` attribute (or `alt=""` for purely decorative imagery) to improve SEO and screen readers.',
-    pattern: /<img\b(?![^>]*\balt\s*=)[^>]*>/i,
-    extensions: ['.tsx', '.jsx', '.vue', '.svelte', '.html', '.astro'],
-  },
-  {
-    ruleId: 'render-blocking-script',
-    severity: 'Medium',
-    category: 'Performance & SEO',
-    message: 'External `<script src=...>` lacks `defer`, `async`, or `type="module"` (may hurt LCP)',
-    remediation: 'Add `defer`, `async`, or `type="module"` so external scripts do not block initial page paint.',
-    pattern:
-      /<script\b(?=[^>]*\bsrc\s*=)(?![^>]*(?:\bdefer\b|\basync\b|type\s*=\s*["']module["']))[^>]*>/i,
-    extensions: ['.html', '.astro'],
-  },
-];
+const LINE_RULES: RuleDefinition[] = (rulesJson.line_rules as JsonLineRule[])
+  .filter((entry) => entry.engine !== 'py')
+  .map((entry) => ({
+    ruleId: entry.rule_id,
+    severity: entry.severity,
+    category: entry.category,
+    message: entry.message,
+    remediation: entry.remediation,
+    pattern: new RegExp(entry.ts_pattern ?? entry.pattern, entry.flags ?? ''),
+    extensions: entry.ts_extensions ?? entry.extensions,
+  }));
+
+export const LOADED_LINE_RULE_IDS: string[] = LINE_RULES.map((rule) => rule.ruleId);
 
 const SEVERITY_ORDER: Record<Severity, number> = {
   Critical: 0,
@@ -399,6 +181,8 @@ export function shouldScanUploadedPath(path: string, sizeBytes: number): boolean
   if (segments.some((seg) => IGNORED_PATH_SEGMENTS.has(seg))) return false;
   const basename = segments[segments.length - 1] ?? '';
   if (
+    normalized === 'rules/rules.json' ||
+    normalized.endsWith('/rules/rules.json') ||
     [
       'package-lock.json',
       'pnpm-lock.yaml',

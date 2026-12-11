@@ -22,7 +22,7 @@ function dumpCase(name: string, files: Record<string, string>): void {
   }));
   const report = scanProjectFiles(entries);
   const lines = Array.from(
-    new Set(report.findings.map((f) => `${f.file}:${f.line}:${f.ruleId}`)),
+    new Set(report.findings.map((f) => `${f.file}:${f.line}:${f.ruleId}:${f.severity}`)),
   ).sort();
   console.log(`=== ${name} ===`);
   for (const line of lines) {

@@ -27,7 +27,7 @@ def dump_case(name: str, files: Dict[str, str]) -> None:
         res = scan_slop.scan_repository(root)
         entries = sorted(
             {
-                f"{f['file']}:{f['line']}:{f['rule_id']}"
+                f"{f['file']}:{f['line']}:{f['rule_id']}:{f['severity']}"
                 for f in res["findings"]
                 if not f["rule_id"].startswith("ast-py-")
             }

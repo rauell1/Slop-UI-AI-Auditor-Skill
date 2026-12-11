@@ -37,9 +37,11 @@ skills/slop-ui-ai-auditor/
 │   ├── ui-ux-audit.md                      # 21st-century design craft, layout, async states & WCAG AA
 │   ├── performance-and-seo-audit.md        # Core Web Vitals (LCP/CLS/INP), assets, fonts & SEO metadata
 │   └── ai-and-slop-audit.md                # Dead/duplicate fixes, no-ops, async timeouts & schema contracts
+├── rules/
+│   └── rules.json                          # Single source of truth for line rules and JS/Python taint sinks
 └── scripts/
     ├── scan_slop.py                        # Zero-dep Python 3.8+ AST, multi-line & cross-file taint pre-scanner (SARIF/baseline/watch/jobs)
-    ├── benchmark_scanner.py                # Automated Precision/Recall/F1 suite (126 fixtures) + 3,000-file graph throughput benchmark
+    ├── benchmark_scanner.py                # Automated Precision/Recall/F1 suite (133 fixtures) + 3,000-file graph throughput benchmark
     └── verify_runtime.mjs                  # Zero-dep Node 18+ HTTP header, SEO, TTFB & optional Playwright verifier
 ```
 
@@ -47,11 +49,11 @@ skills/slop-ui-ai-auditor/
 
 ## Interactive Workbench Features
 
-- **Skill Package Explorer:** Browse all 9 skill files in rendered Markdown preview or line-numbered raw source, copy individual files, or export the complete `slop-ui-ai-auditor.zip` bundle in one click.
+- **Skill Package Explorer:** Browse all 10 skill files (including `rules/rules.json`) in rendered Markdown preview or line-numbered raw source, copy individual files, or export the complete `slop-ui-ai-auditor.zip` bundle in one click.
 - **Domain Blueprints & README Auto-Detector:** Paste or upload a project's `README.md` to automatically detect the matching industry blueprint, extract existing CSS brand colors, inspect typography/palette/UX structures, and send presets straight to the Prompt Builder.
 - **4-Domain Interactive Audit Checklist:** Searchable, filterable checklists parsed directly from the reference playbooks (`Security & APIs`, `21st-C UI/UX`, `Performance & SEO`, `AI & Slop`) with local progress persistence and Markdown sign-off export.
 - **Real-Time Security, SEO & Slop Scanner:** Audit single snippets, connect a local project folder with **Live Folder Watch** (auto-re-scans whenever you save files in your editor), or paste any **public GitHub repository URL** to scan live metadata (including missing GitHub About/Topics checks), inspect clickable cross-file taint traces (`source` -> `call` -> `return` -> `sink`) with jump-to-line viewing, review inline `slop-ignore` suppressions, auto-detect industry/brand tokens, and export `.md` or `.json` reports.
-- **Benchmarks & Eval Suite:** Run live Precision, Recall, F1 (118 browser fixtures / 126 Python fixtures), and synthetic throughput benchmarks in the browser or via CLI (`benchmark_scanner.py`), and verify live web apps with `verify_runtime.mjs`.
+- **Benchmarks & Eval Suite:** Run live Precision, Recall, F1 (125 browser fixtures / 133 Python fixtures), and synthetic throughput benchmarks in the browser or via CLI (`benchmark_scanner.py`), and verify live web apps with `verify_runtime.mjs`.
 - **Prompt Builder & GitHub Actions CI Generator:** Generate tailored prompts for any stack/domain and copy ready-to-use GitHub Actions PR workflows (`--fail-on high|critical`, SARIF upload) plus `.slopignore` configs.
 - **Light & Dark Theme Support:** Built-in appearance switcher with full contrast parity across every view.
 
@@ -95,7 +97,7 @@ python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --format markdown --fai
 # Real-time watch mode (incremental per-file & reverse-importer cache with +new / -resolved deltas)
 python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --watch --interval 2
 
-# Automated Precision / Recall / F1 suite (126 fixtures) & 3,000-file import graph benchmark
+# Automated Precision / Recall / F1 suite (133 fixtures) & 3,000-file import graph benchmark
 python3 skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py --scale-files 500
 
 # Live runtime verification (HTTP security headers, SEO, TTFB, optional Playwright overflow)
@@ -139,12 +141,15 @@ npm run lint
 # Production build
 npm run build
 
-# Scanner accuracy and throughput benchmark (Python: 126 fixtures)
+# Scanner accuracy and throughput benchmark (Python: 133 fixtures)
 npm run bench
 
-# Browser scanner benchmark (TypeScript: 118 fixtures)
+# Browser scanner benchmark (TypeScript: 125 fixtures)
 npm run bench:web
 
-# Python unit tests (cross-file taint, SARIF, baselines, inline ignore, watch cache, --jobs)
+# Shared rules.json sync check (verifies V8 regex compilation and TS/Python rule parity)
+npx tsx scripts/check-rules-sync.ts
+
+# Python unit tests (cross-file taint, audit regressions, rules sync, SARIF, baselines, inline ignore, watch cache, --jobs)
 python3 -m unittest discover -s skills/slop-ui-ai-auditor/tests -v
 ```

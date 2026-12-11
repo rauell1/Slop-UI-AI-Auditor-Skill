@@ -20,7 +20,12 @@ import {
   X,
 } from 'lucide-react';
 import { DOMAIN_BLUEPRINTS } from './lib/domainBlueprints';
-import { AUDIT_CHECKLIST_ITEMS, SKILL_FILES, SKILL_NAME } from './lib/skillBundle';
+import {
+  AUDIT_CHECKLIST_ITEMS,
+  loadSkillFiles,
+  SKILL_FILES_META,
+  SKILL_NAME,
+} from './lib/skillBundle';
 import { createZipBlob, triggerDownload } from './lib/zip';
 
 // Each section loads on demand so the first paint only ships the shell.
@@ -69,9 +74,10 @@ const NAV_ITEMS: Array<{
 
 export default function App() {
   const [activeSection, setActiveSection] = useState<WorkspaceSection>('files');
-  const [selectedFileId, setSelectedFileId] = useState<string>(SKILL_FILES[0].id);
+  const [selectedFileId, setSelectedFileId] = useState<string>(SKILL_FILES_META[0].id);
   const [selectedDomainPreset, setSelectedDomainPreset] = useState<string>('auto');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [downloadingBundle, setDownloadingBundle] = useState(false);
   const [downloadedNotice, setDownloadedNotice] = useState(false);
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
@@ -90,16 +96,23 @@ export default function App() {
     }
   }, [theme]);
 
-  const handleDownloadBundle = () => {
-    const zipBlob = createZipBlob(
-      SKILL_FILES.map((file) => ({
-        path: file.bundlePath,
-        content: file.content,
-      })),
-    );
-    triggerDownload(zipBlob, `${SKILL_NAME}.zip`);
-    setDownloadedNotice(true);
-    setTimeout(() => setDownloadedNotice(false), 2000);
+  const handleDownloadBundle = async () => {
+    if (downloadingBundle) return;
+    setDownloadingBundle(true);
+    try {
+      const files = await loadSkillFiles();
+      const zipBlob = createZipBlob(
+        files.map((file) => ({
+          path: file.bundlePath,
+          content: file.content,
+        })),
+      );
+      triggerDownload(zipBlob, `${SKILL_NAME}.zip`);
+      setDownloadedNotice(true);
+      setTimeout(() => setDownloadedNotice(false), 2000);
+    } finally {
+      setDownloadingBundle(false);
+    }
   };
 
   const handleQuickSelectFile = (fileId: string) => {
@@ -126,7 +139,7 @@ export default function App() {
   };
 
   const currentNav = NAV_ITEMS.find((item) => item.id === activeSection) ?? NAV_ITEMS[0];
-  const activeFile = SKILL_FILES.find((f) => f.id === selectedFileId) ?? SKILL_FILES[0];
+  const activeFile = SKILL_FILES_META.find((f) => f.id === selectedFileId) ?? SKILL_FILES_META[0];
 
   const sidebarContent = (
     <div className="flex flex-col h-full">
@@ -187,10 +200,10 @@ export default function App() {
 
         <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
           <div className="px-3 mb-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-            Bundle Files ({SKILL_FILES.length})
+            Bundle Files ({SKILL_FILES_META.length})
           </div>
           <ul className="space-y-0.5">
-            {SKILL_FILES.map((file) => {
+            {SKILL_FILES_META.map((file) => {
               const isSelected = activeSection === 'files' && selectedFileId === file.id;
               const Icon = file.language !== 'markdown' ? FileCode2 : FileText;
               return (
@@ -257,7 +270,7 @@ export default function App() {
           </div>
         </div>
         <div className="text-xs text-slate-500 dark:text-slate-400">
-          Open SKILL.md · {SKILL_FILES.length} files · Zero deps
+          Open SKILL.md · {SKILL_FILES_META.length} files · Zero deps
         </div>
       </div>
     </div>
@@ -324,10 +337,17 @@ export default function App() {
           <button
             type="button"
             onClick={handleDownloadBundle}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white dark:text-slate-950 bg-slate-900 dark:bg-slate-100 rounded-md hover:bg-slate-800 dark:hover:bg-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900"
+            disabled={downloadingBundle}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white dark:text-slate-950 bg-slate-900 dark:bg-slate-100 rounded-md hover:bg-slate-800 dark:hover:bg-white disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{downloadedNotice ? 'Bundle Downloaded' : 'Download Skill (.zip)'}</span>
+            <span>
+              {downloadingBundle
+                ? 'Preparing Bundle...'
+                : downloadedNotice
+                  ? 'Bundle Downloaded'
+                  : 'Download Skill (.zip)'}
+            </span>
           </button>
         </header>
 
@@ -385,6 +405,7 @@ export default function App() {
               selectedDomainPreset={selectedDomainPreset}
               onChangeDomainPreset={setSelectedDomainPreset}
               onDownloadBundle={handleDownloadBundle}
+              downloadingBundle={downloadingBundle}
             />
           )}
           </Suspense>

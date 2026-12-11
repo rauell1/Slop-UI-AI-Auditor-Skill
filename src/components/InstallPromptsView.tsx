@@ -6,7 +6,8 @@ import { AGENT_INSTALL_TARGETS } from '../lib/skillBundle';
 interface InstallPromptsViewProps {
   selectedDomainPreset: string;
   onChangeDomainPreset: (domainId: string) => void;
-  onDownloadBundle: () => void;
+  onDownloadBundle: () => void | Promise<void>;
+  downloadingBundle?: boolean;
 }
 
 type AuditMode = 'full-fix' | 'security-focus' | 'ui-redesign' | 'perf-seo' | 'ai-focus' | 'report-only';
@@ -30,6 +31,7 @@ export function InstallPromptsView({
   selectedDomainPreset,
   onChangeDomainPreset,
   onDownloadBundle,
+  downloadingBundle = false,
 }: InstallPromptsViewProps) {
   const [auditMode, setAuditMode] = useState<AuditMode>('full-fix');
   const [stackHint, setStackHint] = useState<string>(STACK_OPTIONS[0]);
@@ -358,10 +360,11 @@ jobs:
           <button
             type="button"
             onClick={onDownloadBundle}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
+            disabled={downloadingBundle}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Download .zip Bundle</span>
+            <span>{downloadingBundle ? 'Preparing .zip...' : 'Download .zip Bundle'}</span>
           </button>
         </div>
 

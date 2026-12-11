@@ -309,5 +309,270 @@
       "pkg/client.py": "import requests\ndef fetch_url(u):\n    return requests.get(u, timeout=5)\n",
       "route.py": "from pkg import fetch_url\ndef handle(request):\n    return fetch_url('https://example.com')\n"
     }
+  },
+  {
+    "name": "precision-header-value-low-js",
+    "suite": "precision",
+    "expected_rule": "header-injection-user-input",
+    "expected_file": "server/hdr_val.ts",
+    "expected_severity": "Low",
+    "files": {
+      "server/hdr_val.ts": "app.get('/u', (req, res) => {\n  res.setHeader('X-User', req.query.name);\n});\n"
+    }
+  },
+  {
+    "name": "precision-header-name-high-js",
+    "suite": "precision",
+    "expected_rule": "header-injection-user-input",
+    "expected_file": "server/hdr_name.ts",
+    "expected_severity": "High",
+    "files": {
+      "server/hdr_name.ts": "app.get('/h', (req, res) => {\n  res.setHeader(req.query.h, 'x');\n});\n"
+    }
+  },
+  {
+    "name": "precision-header-location-medium-js",
+    "suite": "precision",
+    "expected_rule": "header-injection-user-input",
+    "expected_file": "server/hdr_loc.ts",
+    "expected_severity": "Medium",
+    "files": {
+      "server/hdr_loc.ts": "app.get('/r', (req, res) => {\n  res.setHeader('Location', req.query.next);\n});\n"
+    }
+  },
+  {
+    "name": "precision-header-count-safe-js",
+    "suite": "precision",
+    "expected_rule": "none",
+    "files": {
+      "server/hdr_count.ts": "app.get('/items', (req, res) => {\n  const items = [1, 2, 3];\n  res.setHeader('X-Count', String(items.length));\n});\n"
+    }
+  },
+  {
+    "name": "precision-orm-operator-where-js",
+    "suite": "precision",
+    "expected_rule": "orm-operator-injection-user-input",
+    "expected_file": "server/orm_user.ts",
+    "expected_severity": "Medium",
+    "files": {
+      "server/orm_user.ts": "app.post('/login', async (req, res) => {\n  const u = await db.User.find({ where: { login: req.body.login } });\n  res.json(u);\n});\n"
+    }
+  },
+  {
+    "name": "precision-orm-operator-where-safe-js",
+    "suite": "precision",
+    "expected_rule": "none",
+    "files": {
+      "server/orm_user_safe.ts": "app.post('/login', async (req, res) => {\n  const u = await db.User.find({ where: { login: String(req.body.login) } });\n  res.json(u);\n});\n"
+    }
+  },
+  {
+    "name": "precision-nosql-mongo-raw-body-js",
+    "suite": "precision",
+    "expected_rule": "nosql-injection-user-input",
+    "expected_file": "server/mongo_user.ts",
+    "expected_severity": "High",
+    "files": {
+      "server/mongo_user.ts": "app.post('/find', async (req, res) => {\n  const u = await User.findOne(req.body);\n  res.json(u);\n});\n"
+    }
+  },
+  {
+    "name": "audit-nextjs-get-nexturl",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "app/api/get/route.ts",
+    "files": {
+      "app/api/get/route.ts": "export async function GET(request) {\n  const t = request.nextUrl.searchParams.get('u');\n  return fetch(t);\n}\n"
+    }
+  },
+  {
+    "name": "audit-nextjs-post-json",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "app/api/post/route.ts",
+    "files": {
+      "app/api/post/route.ts": "export async function POST(request) {\n  const body = await request.json();\n  return fetch(body.url);\n}\n"
+    }
+  },
+  {
+    "name": "audit-nextjs-get-params",
+    "suite": "audit",
+    "expected_rule": "path-traversal-user-input",
+    "expected_file": "app/api/files/route.ts",
+    "files": {
+      "app/api/files/route.ts": "import fs from 'node:fs';\nexport async function GET(request, { params }) {\n  return fs.readFileSync('/srv/' + params.name);\n}\n"
+    }
+  },
+  {
+    "name": "audit-nestjs-query-decorator",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "src/proxy.controller.ts",
+    "files": {
+      "src/proxy.controller.ts": "export class ProxyController {\n  load(@Query('url') url: string) {\n    return fetch(url);\n  }\n}\n"
+    }
+  },
+  {
+    "name": "audit-fastapi-param-catch",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "app/routes.py",
+    "files": {
+      "app/routes.py": "import requests\n\n@app.get('/p')\ndef p(url: str):\n    return requests.get(url, timeout=3).text\n"
+    }
+  },
+  {
+    "name": "audit-fastapi-depends-none",
+    "suite": "audit",
+    "expected_rule": "none",
+    "files": {
+      "app/routes_safe.py": "import requests\n\n@app.get('/p')\ndef p(cfg = Depends(get_cfg)):\n    return requests.get(cfg.url, timeout=3).text\n"
+    }
+  },
+  {
+    "name": "audit-django-body-decode",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "app/views.py",
+    "files": {
+      "app/views.py": "import requests\n\ndef pull(request):\n    return requests.get(request.body.decode(), timeout=3)\n"
+    }
+  },
+  {
+    "name": "audit-python-lambda-event",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "app/lambda_fn.py",
+    "files": {
+      "app/lambda_fn.py": "import requests\n\ndef handler(event, context):\n    return requests.get(event['queryStringParameters']['u'], timeout=3)\n"
+    }
+  },
+  {
+    "name": "audit-koa-ctx-query",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "server/koa_route.ts",
+    "files": {
+      "server/koa_route.ts": "router.get('/k', async (ctx) => {\n  ctx.body = await fetch(ctx.query.u);\n});\n"
+    }
+  },
+  {
+    "name": "audit-express-req-get-referer",
+    "suite": "audit",
+    "expected_rule": "open-redirect-user-input",
+    "expected_file": "server/ref.ts",
+    "files": {
+      "server/ref.ts": "app.get('/back', (req, res) => {\n  res.redirect(req.get('Referer'));\n});\n"
+    }
+  },
+  {
+    "name": "audit-oneline-arrow",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "server/arrow.ts",
+    "files": {
+      "server/arrow.ts": "app.get('/', (req, res) => { const u = req.query.u; fetch(u); });\n"
+    }
+  },
+  {
+    "name": "audit-class-xfile-var-instance",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "svc.ts",
+    "files": {
+      "svc.ts": "export class UserService {\n  load(u: string) {\n    return fetch(u);\n  }\n}\n",
+      "route.ts": "import { UserService } from './svc';\napp.get('/u', (req, res) => {\n  const svc = new UserService();\n  return svc.load(req.query.u);\n});\n"
+    }
+  },
+  {
+    "name": "audit-class-xfile-inline-new",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "svc.ts",
+    "files": {
+      "svc.ts": "export class UserService {\n  load(u: string) {\n    return fetch(u);\n  }\n}\n",
+      "route.ts": "import { UserService } from './svc';\napp.get('/u', (req, res) => {\n  return new UserService().load(req.query.u);\n});\n"
+    }
+  },
+  {
+    "name": "audit-class-xfile-constructor-di",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "svc.ts",
+    "files": {
+      "svc.ts": "export class UserService {\n  load(u: string) {\n    return fetch(u);\n  }\n}\n",
+      "controller.ts": "import { UserService } from './svc';\nexport class UserController {\n  constructor(private svc: UserService) {}\n  handle(req: any) {\n    return this.svc.load(req.query.u);\n  }\n}\n"
+    }
+  },
+  {
+    "name": "audit-class-xfile-constant-none",
+    "suite": "audit",
+    "expected_rule": "none",
+    "files": {
+      "svc.ts": "export class UserService {\n  load(u: string) {\n    return fetch('https://status.example.com');\n  }\n}\n",
+      "route.ts": "import { UserService } from './svc';\napp.get('/u', (req, res) => {\n  const svc = new UserService();\n  return svc.load(req.query.u);\n});\n"
+    }
+  },
+  {
+    "name": "audit-py-class-xfile",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "svc.py",
+    "files": {
+      "svc.py": "import requests\nclass Service:\n    def load(self, u):\n        return requests.get(u, timeout=3)\n",
+      "route.py": "from svc import Service\ndef handle(request):\n    s = Service()\n    return s.load(request.args['u'])\n"
+    }
+  },
+  {
+    "name": "audit-tsconfig-jsonc-paths",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "src/lib/remote.ts",
+    "files": {
+      "tsconfig.json": "{\n  // JSONC comments and trailing commas\n  \"compilerOptions\": {\n    \"baseUrl\": \".\",\n    \"paths\": {\n      \"#lib/*\": [\"src/lib/*\"],\n    },\n  },\n}\n",
+      "src/lib/remote.ts": "export function grab(u: string) {\n  return fetch(u);\n}\n",
+      "src/app/route.ts": "import { grab } from '#lib/remote';\napp.get('/g', (req, res) => grab(req.query.u));\n"
+    }
+  },
+  {
+    "name": "audit-workspace-pkg-main",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "packages/utils/src/index.ts",
+    "files": {
+      "package.json": "{ \"name\": \"root\", \"workspaces\": [\"packages/*\"] }\n",
+      "packages/utils/package.json": "{ \"name\": \"@acme/utils\", \"main\": \"src/index.ts\" }\n",
+      "packages/utils/src/index.ts": "export function grab(u: string) {\n  return fetch(u);\n}\n",
+      "apps/api/r.ts": "import { grab } from '@acme/utils';\napp.get('/g', (req, res) => grab(req.query.u));\n"
+    }
+  },
+  {
+    "name": "audit-callback-map",
+    "suite": "audit",
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "server/cb.ts",
+    "files": {
+      "server/cb.ts": "app.post('/batch', (req, res) => {\n  const urls = req.body.urls;\n  return urls.map((u) => fetch(u));\n});\n"
+    }
+  },
+  {
+    "name": "audit-middleware-res-locals",
+    "suite": "audit",
+    "expected_rule": "open-redirect-user-input",
+    "expected_file": "r.js",
+    "files": {
+      "mw.js": "export function attach(req, res, next) {\n  res.locals.target = req.query.next;\n  next();\n}\n",
+      "r.js": "app.get('/go', (req, res) => {\n  res.redirect(res.locals.target);\n});\n"
+    }
+  },
+  {
+    "name": "audit-sql-xfile",
+    "suite": "audit",
+    "expected_rule": "sql-injection-user-input",
+    "expected_file": "repo.ts",
+    "files": {
+      "repo.ts": "export function byId(db: any, id: string) {\n  return db.query(`SELECT * FROM users WHERE id = ${id}`);\n}\n",
+      "route.ts": "import { byId } from './repo';\napp.get('/users/:id', (req, res) => byId(db, req.params.id));\n"
+    }
   }
 ]

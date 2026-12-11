@@ -1,27 +1,25 @@
-import skillMdRaw from '../../skills/slop-ui-ai-auditor/SKILL.md?raw';
 import aiSlopRefRaw from '../../skills/slop-ui-ai-auditor/references/ai-and-slop-audit.md?raw';
 import securityApiRefRaw from '../../skills/slop-ui-ai-auditor/references/security-and-api-audit.md?raw';
 import uiUxRefRaw from '../../skills/slop-ui-ai-auditor/references/ui-ux-audit.md?raw';
-import domainBlueprintsRefRaw from '../../skills/slop-ui-ai-auditor/references/domain-design-blueprints.md?raw';
 import perfSeoRefRaw from '../../skills/slop-ui-ai-auditor/references/performance-and-seo-audit.md?raw';
-import scanScriptRaw from '../../skills/slop-ui-ai-auditor/scripts/scan_slop.py?raw';
-import benchmarkScriptRaw from '../../skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py?raw';
-import runtimeVerifierRaw from '../../skills/slop-ui-ai-auditor/scripts/verify_runtime.mjs?raw';
 
-export type SkillFileRole = 'Entrypoint' | 'Reference' | 'Script';
+export type SkillFileRole = 'Entrypoint' | 'Reference' | 'Script' | 'Rules';
 export type ChecklistDomain = 'Security & APIs' | '21st-C UI/UX' | 'Performance & SEO' | 'AI & Slop';
 
-export interface SkillFile {
+export interface SkillFileMeta {
   id: string;
   relativePath: string;
   bundlePath: string;
   title: string;
   role: SkillFileRole;
-  language: 'markdown' | 'python' | 'javascript';
+  language: 'markdown' | 'python' | 'javascript' | 'json';
   summary: string;
-  content: string;
   lines: number;
   bytes: number;
+}
+
+export interface SkillFile extends SkillFileMeta {
+  content: string;
 }
 
 export interface ChecklistItem {
@@ -43,7 +41,7 @@ function lineCount(text: string): number {
 
 export const SKILL_NAME = 'slop-ui-ai-auditor';
 
-export const SKILL_FILES: SkillFile[] = [
+export const SKILL_FILES_META: SkillFileMeta[] = [
   {
     id: 'skill-md',
     relativePath: 'SKILL.md',
@@ -53,9 +51,8 @@ export const SKILL_FILES: SkillFile[] = [
     language: 'markdown',
     summary:
       '5-phase workflow covering stack discovery, README-first domain & brand profiling, progressive disclosure across 5 playbooks, CI gates, and mandatory verification.',
-    content: skillMdRaw,
-    lines: lineCount(skillMdRaw),
-    bytes: byteLength(skillMdRaw),
+    lines: 242,
+    bytes: 14212,
   },
   {
     id: 'ref-security-api',
@@ -66,7 +63,6 @@ export const SKILL_FILES: SkillFile[] = [
     language: 'markdown',
     summary:
       'Deep checklist across auth & access control, SQL/NoSQL/command injection, XSS/CSRF, path confinement, SSRF, secrets/CORS/headers/rate limits, AI prompt safety, and dependency audits.',
-    content: securityApiRefRaw,
     lines: lineCount(securityApiRefRaw),
     bytes: byteLength(securityApiRefRaw),
   },
@@ -79,9 +75,8 @@ export const SKILL_FILES: SkillFile[] = [
     language: 'markdown',
     summary:
       'README-first discovery gate, brand preservation rule, and 5 concrete industry blueprints (Healthcare/Hospitals, Marketing/SaaS, Energy/Climate, E-Commerce/FinTech/Hospitality, Education/Gov/DevTools).',
-    content: domainBlueprintsRefRaw,
-    lines: lineCount(domainBlueprintsRefRaw),
-    bytes: byteLength(domainBlueprintsRefRaw),
+    lines: 162,
+    bytes: 9396,
   },
   {
     id: 'ref-ui-ux',
@@ -92,7 +87,6 @@ export const SKILL_FILES: SkillFile[] = [
     language: 'markdown',
     summary:
       'Universal 21st-century design craft, typography & 60-30-10 restraint, single-elevation depth, responsive overflow safety, async state completeness, and WCAG AA accessibility.',
-    content: uiUxRefRaw,
     lines: lineCount(uiUxRefRaw),
     bytes: byteLength(uiUxRefRaw),
   },
@@ -105,7 +99,6 @@ export const SKILL_FILES: SkillFile[] = [
     language: 'markdown',
     summary:
       'Focused audit checklist for LCP/CLS/INP responsiveness, image/font optimization, non-blocking scripts, bundle pruning, metadata/OG tags, and semantic crawlability.',
-    content: perfSeoRefRaw,
     lines: lineCount(perfSeoRefRaw),
     bytes: byteLength(perfSeoRefRaw),
   },
@@ -118,9 +111,20 @@ export const SKILL_FILES: SkillFile[] = [
     language: 'markdown',
     summary:
       'Deep checklist for dead/duplicate fixes, no-op handlers, timeouts/retries, runtime output validation, stale model IDs, token budgets, and caller graph checks.',
-    content: aiSlopRefRaw,
     lines: lineCount(aiSlopRefRaw),
     bytes: byteLength(aiSlopRefRaw),
+  },
+  {
+    id: 'rules-json',
+    relativePath: 'rules/rules.json',
+    bundlePath: `${SKILL_NAME}/rules/rules.json`,
+    title: 'Shared Security, Slop & Taint Rules Registry (JSON)',
+    role: 'Rules',
+    language: 'json',
+    summary:
+      'Single source of truth for all 25 line rules and 28 JS/Python taint sink definitions loaded at startup by both scan_slop.py and the browser scanner.',
+    lines: 634,
+    bytes: 36058,
   },
   {
     id: 'script-scan',
@@ -130,10 +134,9 @@ export const SKILL_FILES: SkillFile[] = [
     role: 'Script',
     language: 'python',
     summary:
-      'Zero-dependency Python 3.8+ CLI with stdlib AST checks, 11-sink cross-file taint tracking, SARIF 2.1.0, --baseline, inline slop-ignore, incremental --watch cache, --jobs N, --fail-on, and .slopignore.',
-    content: scanScriptRaw,
-    lines: lineCount(scanScriptRaw),
-    bytes: byteLength(scanScriptRaw),
+      'Zero-dependency Python 3.8+ CLI loading rules/rules.json with stdlib AST checks, 12-sink cross-file taint tracking, SARIF 2.1.0, --baseline, inline slop-ignore, incremental --watch cache, --jobs N, --fail-on, and .slopignore.',
+    lines: 3696,
+    bytes: 149597,
   },
   {
     id: 'script-benchmark',
@@ -143,10 +146,9 @@ export const SKILL_FILES: SkillFile[] = [
     role: 'Script',
     language: 'python',
     summary:
-      'Zero-dependency evaluation harness measuring Precision, Recall, and F1 across 126 must-catch/must-ignore fixtures plus synthetic 500-file and 3,000-file import-graph throughput benchmarking.',
-    content: benchmarkScriptRaw,
-    lines: lineCount(benchmarkScriptRaw),
-    bytes: byteLength(benchmarkScriptRaw),
+      'Zero-dependency evaluation harness measuring Precision, Recall, and F1 across 133 must-catch/must-ignore fixtures plus synthetic 500-file and 3,000-file import-graph throughput benchmarking.',
+    lines: 1635,
+    bytes: 80583,
   },
   {
     id: 'script-runtime-verify',
@@ -157,11 +159,30 @@ export const SKILL_FILES: SkillFile[] = [
     language: 'javascript',
     summary:
       'Zero-dependency Node ESM probe checking live URLs for HTTP security headers, TTFB latency, HTML SEO/alt/viewport tags, and optional Playwright 360px/768px/1440px overflow checks.',
-    content: runtimeVerifierRaw,
-    lines: lineCount(runtimeVerifierRaw),
-    bytes: byteLength(runtimeVerifierRaw),
+    lines: 381,
+    bytes: 12078,
   },
 ];
+
+let cachedSkillFilesPromise: Promise<SkillFile[]> | null = null;
+
+/** Lazily loads raw skill file contents on demand (cached after first fetch). */
+export function loadSkillFiles(): Promise<SkillFile[]> {
+  if (!cachedSkillFilesPromise) {
+    cachedSkillFilesPromise = import('./skillBundleContents').then(({ SKILL_FILE_CONTENTS }) =>
+      SKILL_FILES_META.map((meta) => {
+        const content = SKILL_FILE_CONTENTS[meta.id] ?? '';
+        return {
+          ...meta,
+          content,
+          lines: content ? lineCount(content) : meta.lines,
+          bytes: content ? byteLength(content) : meta.bytes,
+        };
+      }),
+    );
+  }
+  return cachedSkillFilesPromise;
+}
 
 function parseChecklistMarkdown(
   markdown: string,
@@ -252,7 +273,7 @@ export const AGENT_INSTALL_TARGETS: AgentInstallTarget[] = [
     agentName: 'Repository-Shared (Open Standard)',
     projectPath: '.agents/skills/slop-ui-ai-auditor/',
     globalPath: '~/.agents/skills/slop-ui-ai-auditor/',
-    notes: 'Commit directly to a repository so teammates, agents, and GitHub Actions CI share all 7 files.',
+    notes: 'Commit directly to a repository so teammates, agents, and GitHub Actions CI share the full package.',
   },
   {
     id: 'claude-code',

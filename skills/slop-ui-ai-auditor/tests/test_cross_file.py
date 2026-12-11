@@ -44,7 +44,8 @@ class TestCrossFileTaint(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cases_path = REPO_ROOT / "tests" / "parity" / "cases.json"
-        cls.cases = json.loads(cases_path.read_text(encoding="utf-8"))
+        all_cases = json.loads(cases_path.read_text(encoding="utf-8"))
+        cls.cases = [c for c in all_cases if not c.get("suite")]
 
     def test_all_parity_cases_accounted_for(self) -> None:
         catch_names = {c["name"] for c in self.cases if c["name"].endswith("-catch")}

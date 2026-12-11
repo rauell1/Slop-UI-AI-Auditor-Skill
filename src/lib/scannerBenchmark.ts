@@ -23,6 +23,8 @@ export interface BenchmarkFixture {
   extraFiles?: { path: string; content: string }[];
   /** When set, the expected rule must be reported in this file (where the sink is). */
   expectedFile?: string;
+  /** When set, the expected rule must be reported at this exact severity. */
+  expectedSeverity?: 'Critical' | 'High' | 'Medium' | 'Low';
 }
 
 export interface BenchmarkCaseResult {
@@ -1208,6 +1210,75 @@ export const BENCHMARK_FIXTURES: BenchmarkFixture[] = [
     description: "Python slop-ignore comment with an explicit reason suppresses the finding",
     content: "def go(request):\n    dest = request.args[\"next\"]\n    # slop-ignore: open-redirect-user-input verified by gateway allowlist\n    return redirect(dest)\n",
   },
+  // --- Precision Refinements: JS Header Severity & Sequelize ORM Operator Injection ---
+  {
+    id: 'header-value-low-js',
+    category: 'Precision Refinements',
+    kind: 'must_catch',
+    filename: 'server/hdr_val.ts',
+    expectedRule: 'header-injection-user-input',
+    expectedSeverity: 'Low',
+    description: 'JS header value from request input reports Low severity (Node rejects CR/LF)',
+    content: "app.get('/u', (req, res) => {\n  res.setHeader('X-User', req.query.name);\n  res.json({ ok: true });\n});\n",
+  },
+  {
+    id: 'header-name-high-js',
+    category: 'Precision Refinements',
+    kind: 'must_catch',
+    filename: 'server/hdr_name.ts',
+    expectedRule: 'header-injection-user-input',
+    expectedSeverity: 'High',
+    description: 'JS header name from request input stays High severity',
+    content: "app.get('/h', (req, res) => {\n  res.setHeader(req.query.h, 'x');\n  res.json({ ok: true });\n});\n",
+  },
+  {
+    id: 'header-location-medium-js',
+    category: 'Precision Refinements',
+    kind: 'must_catch',
+    filename: 'server/hdr_loc.ts',
+    expectedRule: 'header-injection-user-input',
+    expectedSeverity: 'Medium',
+    description: 'JS Location header value from request input reports Medium severity',
+    content: "app.get('/r', (req, res) => {\n  res.setHeader('Location', req.query.next);\n  res.status(302).end();\n});\n",
+  },
+  {
+    id: 'safe-header-count-js',
+    category: 'Precision Refinements',
+    kind: 'must_ignore',
+    filename: 'server/hdr_count_safe.ts',
+    expectedRule: null,
+    description: 'Non-request header value String(items.length) must be ignored',
+    content: "app.get('/items', (req, res) => {\n  const items = [1, 2, 3];\n  res.setHeader('X-Count', String(items.length));\n  res.json(items);\n});\n",
+  },
+  {
+    id: 'orm-operator-where-js',
+    category: 'Precision Refinements',
+    kind: 'must_catch',
+    filename: 'server/orm_user.ts',
+    expectedRule: 'orm-operator-injection-user-input',
+    expectedSeverity: 'Medium',
+    description: 'Sequelize/ORM where clause with uncoerced request input reports orm-operator-injection-user-input at Medium',
+    content: "app.post('/login', async (req, res) => {\n  const user = await db.User.find({ where: { login: req.body.login } });\n  res.json(user);\n});\n",
+  },
+  {
+    id: 'safe-orm-operator-where-js',
+    category: 'Precision Refinements',
+    kind: 'must_ignore',
+    filename: 'server/orm_user_safe.ts',
+    expectedRule: null,
+    description: 'Sequelize/ORM where clause with String() cast must be ignored',
+    content: "app.post('/login', async (req, res) => {\n  const user = await db.User.find({ where: { login: String(req.body.login) } });\n  res.json(user);\n});\n",
+  },
+  {
+    id: 'nosql-mongo-raw-body-js',
+    category: 'Precision Refinements',
+    kind: 'must_catch',
+    filename: 'server/mongo_user.ts',
+    expectedRule: 'nosql-injection-user-input',
+    expectedSeverity: 'High',
+    description: 'Mongo-style User.findOne(req.body) without where stays nosql-injection-user-input at High',
+    content: "app.post('/find', async (req, res) => {\n  const user = await User.findOne(req.body);\n  res.json(user);\n});\n",
+  },
 ];
 
 export function runClientBenchmark(scaleFiles = 500): BenchmarkSummary {
@@ -1229,10 +1300,14 @@ export function runClientBenchmark(scaleFiles = 500): BenchmarkSummary {
 
     let passed = false;
     if (fixture.kind === 'must_catch') {
-      passed = fixture.expectedRule !== null && matchedRules.includes(fixture.expectedRule);
-      if (passed && fixture.expectedFile) {
-        passed = findings.some((f) => f.ruleId === fixture.expectedRule && f.file === fixture.expectedFile);
-      }
+      passed =
+        fixture.expectedRule !== null &&
+        findings.some(
+          (f) =>
+            f.ruleId === fixture.expectedRule &&
+            (!fixture.expectedFile || f.file === fixture.expectedFile) &&
+            (!fixture.expectedSeverity || f.severity === fixture.expectedSeverity),
+        );
       if (passed) tp += 1;
       else fn += 1;
     } else {

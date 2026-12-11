@@ -6,8 +6,10 @@
  * route parameters, Lambda events, `res.locals`), follows them through assignments,
  * single-line arrows, callbacks, class instances, function parameters, return values,
  * and cross-file imports (ES, CommonJS, Python, tsconfig paths, workspace packages)
- * into 11 sink classes.
+ * into 12 sink classes.
  */
+
+import rulesJson from '../../skills/slop-ui-ai-auditor/rules/rules.json';
 
 export interface TaintTraceStep {
   file: string;
@@ -120,249 +122,61 @@ const JS_FIELD_NEW_RE =
 const JS_FIELD_TYPE_RE = /^\s*(?:public|private|protected|readonly)\s+([A-Za-z_$][\w$]*)\s*:\s*([A-Za-z_$][\w$]*)\b/;
 const PY_CLASS_HEAD_RE = /^(\s*)class\s+([A-Za-z_]\w*)\b/;
 
-// Redirects to a fixed same-site path ("/user/" + id) or a url_for(...) target are not open redirects.
-const SAME_SITE_REDIRECT_RE = /^\s*(?:[fF]?["'`]\/(?![/\\])|url_for\s*\(|reverse\s*\()/;
-const HTML_BUILDING_RE = /<[a-zA-Z!/]|\b\w*(?:html|markup|tmpl)\w*\b/i;
-const JS_CALLBACK_ARG_RE = /^\s*(?:async\s+)?(?:\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>|function\b)/;
-const NOSQL_COERCE_RE = /(?<![\w$])(?:String|Number|Boolean|ObjectId|Types\.ObjectId)\s*\(/;
-const PY_NOSQL_COERCE_RE = /(?<![\w.])(?:str|int|float|bool|ObjectId)\s*\(/;
+interface JsonTaintSink {
+  rule_id: string;
+  severity: TaintHit['severity'];
+  category: string;
+  message: string;
+  remediation: string;
+  pattern: string;
+  flags?: string;
+  first_arg_only?: boolean;
+  until_eol?: boolean;
+  require?: string;
+  require_flags?: string;
+  require_raw?: string;
+  require_raw_flags?: string;
+  skip_if?: string;
+  skip_if_flags?: string;
+  skip_if_raw?: string;
+  skip_if_raw_flags?: string;
+  extra_sanitizer?: string;
+  extra_sanitizer_flags?: string;
+}
 
-const SSRF_FIX = 'Parse the URL, allow only `https:`, check the host against an allowlist, and block private/link-local IP ranges.';
-const PATH_FIX = 'Resolve the path, confirm it stays inside an allowed base directory, and reject `..` segments and absolute paths.';
-const CORS_FIX = 'Compare the Origin against an explicit allowlist before echoing it, and never combine reflection with credentials.';
-const REDIRECT_FIX = 'Redirect only to relative paths or to hosts on an explicit allowlist.';
-const SQL_FIX = 'Use parameterized queries or prepared statements (`$1`, `?`, or `Prisma.sql`) instead of interpolating request input.';
-const XSS_FIX = 'Escape untrusted text, sanitize HTML with `DOMPurify.sanitize()` / `html.escape()` / `bleach.clean()`, or return JSON.';
-const SSTI_FIX = 'Load static template files and pass request values strictly as template context variables.';
-const EVAL_FIX = 'Avoid `eval`/`new Function`/`vm`/`exec`; parse structured input with `JSON.parse()` or `ast.literal_eval()`.';
-const NOSQL_FIX = 'Explicitly pick and coerce filter fields (`String(...)`, `ObjectId(...)`) instead of passing raw request objects.';
-const HEADER_FIX = 'Validate header names and values against a strict allowlist regex and strip CR/LF characters.';
+const NOSQL_COERCE_RE = new RegExp(rulesJson.shared_patterns.nosql_coerce_js);
+const PY_NOSQL_COERCE_RE = new RegExp(rulesJson.shared_patterns.nosql_coerce_py);
 
-const JS_TAINT_SINKS: TaintSink[] = [
-  {
-    ruleId: 'ssrf-user-controlled-url',
-    severity: 'Critical',
-    message: 'Outbound request URL comes from request input{via} (SSRF)',
-    remediation: SSRF_FIX,
-    pattern:
-      /(?<![\w$.])(?:fetch|(?:got|needle|request|axios|superagent)(?:\.(?:get|post|put|patch|delete|head|request))?|https?\.(?:get|request))\s*\(/g,
-    firstArgOnly: true,
-  },
-  {
-    ruleId: 'path-traversal-user-input',
-    severity: 'Critical',
-    message: 'Filesystem path comes from request input{via} (path traversal)',
-    remediation: PATH_FIX,
-    pattern:
-      /(?<![\w$])(?:(?:res|reply)\.(?:sendFile|download)|(?:fs\.(?:promises\.)?|fsp\.)?(?:readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rm|rmSync|readdir|readdirSync)|path\.(?:join|resolve))\s*\(/g,
-    firstArgOnly: false,
-    skipIf: /\broot\s*:/,
-  },
-  {
-    ruleId: 'shell-command-interpolation',
-    severity: 'Critical',
-    message: 'Shell command comes from request input{via}',
-    remediation: 'Use `execFile`/`spawn` with an argv array (no shell) and validate each argument against an allowlist.',
-    pattern: /(?:(?<![\w$.])|\b(?:child_process|childProcess|cp)\.)exec(?:Sync)?\s*\(/g,
-    firstArgOnly: true,
-  },
-  {
-    ruleId: 'reflected-cors-origin',
-    severity: 'High',
-    message: 'CORS header echoes the request Origin{via}',
-    remediation: CORS_FIX,
-    pattern: /\.(?:setHeader|header|set)\s*\(\s*["'`]Access-Control-Allow-Origin["'`]\s*,/gi,
-    firstArgOnly: true,
-  },
-  {
-    ruleId: 'open-redirect-user-input',
-    severity: 'Medium',
-    message: 'Redirect target comes from request input{via} (open redirect)',
-    remediation: REDIRECT_FIX,
-    pattern: /(?<![\w$])(?:res|reply|ctx)\.redirect\s*\(/g,
-    firstArgOnly: false,
-    skipIfRaw: SAME_SITE_REDIRECT_RE,
-  },
-  {
-    ruleId: 'sql-injection-user-input',
-    severity: 'Critical',
-    message: 'SQL query string comes from request input{via} (SQL injection)',
-    remediation: SQL_FIX,
-    pattern:
-      /(?<![\w$])(?:db|pool|connection|conn|client|tx|knex|sequelize|prisma|sql|database|pg|mysql)\s*\.\s*(?:query|execute|raw|\$queryRawUnsafe|\$executeRawUnsafe)\s*\(/g,
-    firstArgOnly: true,
-    skipIfRaw: /^\s*(?:Prisma\.sql|sql)\s*`/,
-  },
-  {
-    ruleId: 'xss-user-input',
-    severity: 'High',
-    message: 'HTML response comes from request input{via} (XSS)',
-    remediation: XSS_FIX,
-    pattern: /(?<![\w$])(?:res|reply)\.(?:send|write)\s*\(/g,
-    firstArgOnly: true,
-    requireRaw: HTML_BUILDING_RE,
-  },
-  {
-    ruleId: 'xss-user-input',
-    severity: 'High',
-    message: 'DOM HTML sink receives request input{via} (XSS)',
-    remediation: XSS_FIX,
-    pattern:
-      /(?:\.(?:innerHTML|outerHTML)\s*=(?!=)|dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html\s*:|(?<![\w$])(?:document\.write|[\w$.]+\.insertAdjacentHTML)\s*\()/g,
-    firstArgOnly: false,
-    untilEol: true,
-  },
-  {
-    ruleId: 'template-injection-user-input',
-    severity: 'Critical',
-    message: 'Template source string comes from request input{via} (SSTI)',
-    remediation: SSTI_FIX,
-    pattern: /(?<![\w$])(?:ejs\.render|pug\.render|Handlebars\.compile|nunjucks\.renderString|mustache\.render)\s*\(/g,
-    firstArgOnly: true,
-  },
-  {
-    ruleId: 'code-eval-user-input',
-    severity: 'Critical',
-    message: 'Dynamic code evaluation receives request input{via}',
-    remediation: EVAL_FIX,
-    pattern:
-      /(?<![\w$.])(?:eval|new\s+Function|vm\.runInNewContext|vm\.runInThisContext|vm\.runInContext|setTimeout|setInterval)\s*\(/g,
-    firstArgOnly: true,
-    skipIfRaw: JS_CALLBACK_ARG_RE,
-  },
-  {
-    ruleId: 'nosql-injection-user-input',
-    severity: 'High',
-    message: 'NoSQL query filter uses unvalidated request input{via} (NoSQL injection)',
-    remediation: NOSQL_FIX,
-    pattern: /\.(?:find|findOne|findOneAndUpdate|updateOne|updateMany|deleteOne|deleteMany)\s*\(/g,
-    firstArgOnly: true,
-    skipIfRaw: JS_CALLBACK_ARG_RE,
-    extraSanitizer: NOSQL_COERCE_RE,
-  },
-  {
-    ruleId: 'header-injection-user-input',
-    severity: 'High',
-    message: 'Response header name or value comes from request input{via} (header injection)',
-    remediation: HEADER_FIX,
-    pattern: /\.(?:setHeader|header|set)\s*\((?!\s*["'`]Access-Control-Allow-Origin["'`]\s*,)/gi,
-    firstArgOnly: false,
-  },
-];
+function buildTaintSinks(entries: JsonTaintSink[]): TaintSink[] {
+  return entries.map((entry) => {
+    const rawFlags = entry.flags ?? '';
+    const patternFlags = rawFlags.includes('g') ? rawFlags : `${rawFlags}g`;
+    return {
+      ruleId: entry.rule_id,
+      severity: entry.severity,
+      message: entry.message,
+      remediation: entry.remediation,
+      pattern: new RegExp(entry.pattern, patternFlags),
+      firstArgOnly: entry.first_arg_only ?? true,
+      untilEol: entry.until_eol ?? false,
+      require: entry.require ? new RegExp(entry.require, entry.require_flags ?? '') : undefined,
+      requireRaw: entry.require_raw ? new RegExp(entry.require_raw, entry.require_raw_flags ?? '') : undefined,
+      skipIf: entry.skip_if ? new RegExp(entry.skip_if, entry.skip_if_flags ?? '') : undefined,
+      skipIfRaw: entry.skip_if_raw ? new RegExp(entry.skip_if_raw, entry.skip_if_raw_flags ?? '') : undefined,
+      extraSanitizer: entry.extra_sanitizer
+        ? new RegExp(entry.extra_sanitizer, entry.extra_sanitizer_flags ?? '')
+        : undefined,
+    };
+  });
+}
 
-const PY_TAINT_SINKS: TaintSink[] = [
-  {
-    ruleId: 'ssrf-user-controlled-url',
-    severity: 'Critical',
-    message: 'Outbound request URL comes from request input{via} (SSRF)',
-    remediation: SSRF_FIX,
-    pattern:
-      /(?<![\w.])(?:requests\.(?:get|post|put|patch|delete|head|request)|httpx\.(?:get|post|put|patch|delete|request)|(?:urllib\.request\.)?urlopen|\w*session\.(?:get|post|put|delete|request))\s*\(/g,
-    firstArgOnly: true,
-  },
-  {
-    ruleId: 'path-traversal-user-input',
-    severity: 'Critical',
-    message: 'Filesystem path comes from request input{via} (path traversal)',
-    remediation: PATH_FIX,
-    pattern: /(?<![\w.])(?:open|send_file|FileResponse|os\.path\.join|os\.remove|os\.unlink|os\.listdir|shutil\.\w+|Path)\s*\(/g,
-    firstArgOnly: false,
-  },
-  {
-    ruleId: 'shell-command-interpolation',
-    severity: 'Critical',
-    message: 'Shell command comes from request input{via}',
-    remediation: 'Pass an argv list without `shell=True` and validate each argument against an allowlist.',
-    pattern: /(?<![\w.])(?:os\.system|os\.popen|subprocess\.(?:run|call|Popen|check_output|check_call))\s*\(/g,
-    firstArgOnly: false,
-    require: /os\.(?:system|popen)|shell\s*=\s*True/,
-  },
-  {
-    ruleId: 'reflected-cors-origin',
-    severity: 'High',
-    message: 'CORS header echoes the request Origin{via}',
-    remediation: CORS_FIX,
-    pattern: /\bheaders\s*\[\s*["']Access-Control-Allow-Origin["']\s*\]\s*=/gi,
-    firstArgOnly: true,
-    untilEol: true,
-  },
-  {
-    ruleId: 'open-redirect-user-input',
-    severity: 'Medium',
-    message: 'Redirect target comes from request input{via} (open redirect)',
-    remediation: REDIRECT_FIX,
-    pattern: /(?<![\w.])(?:redirect|RedirectResponse|HttpResponseRedirect)\s*\(/g,
-    firstArgOnly: false,
-    skipIfRaw: SAME_SITE_REDIRECT_RE,
-  },
-  {
-    ruleId: 'sql-injection-user-input',
-    severity: 'Critical',
-    message: 'SQL query string comes from request input{via} (SQL injection)',
-    remediation: SQL_FIX,
-    pattern: /(?<![\w.])(?:(?:cursor|cur|conn|connection|session|engine|db)\.execute|text)\s*\(/g,
-    firstArgOnly: true,
-  },
-  {
-    ruleId: 'xss-user-input',
-    severity: 'High',
-    message: 'HTML response comes from request input{via} (XSS)',
-    remediation: XSS_FIX,
-    pattern: /(?<![\w.])(?:HttpResponse|make_response)\s*\(/g,
-    firstArgOnly: true,
-    requireRaw: HTML_BUILDING_RE,
-  },
-  {
-    ruleId: 'xss-user-input',
-    severity: 'High',
-    message: 'Unsafe HTML wrapper receives request input{via} (XSS)',
-    remediation: XSS_FIX,
-    pattern: /(?<![\w.])(?:Markup|mark_safe)\s*\(/g,
-    firstArgOnly: true,
-  },
-  {
-    ruleId: 'template-injection-user-input',
-    severity: 'Critical',
-    message: 'Template source string comes from request input{via} (SSTI)',
-    remediation: SSTI_FIX,
-    pattern: /(?<![\w.])(?:render_template_string|Template|from_string)\s*\(/g,
-    firstArgOnly: true,
-  },
-  {
-    ruleId: 'code-eval-user-input',
-    severity: 'Critical',
-    message: 'Dynamic code execution receives request input{via}',
-    remediation: EVAL_FIX,
-    pattern: /(?<![\w.])(?:eval|exec|compile)\s*\(/g,
-    firstArgOnly: true,
-  },
-  {
-    ruleId: 'nosql-injection-user-input',
-    severity: 'High',
-    message: 'NoSQL query filter uses unvalidated request dict{via} (NoSQL injection)',
-    remediation: NOSQL_FIX,
-    pattern: /\.(?:find|find_one|update_one|update_many|delete_one|delete_many)\s*\(/g,
-    firstArgOnly: true,
-    extraSanitizer: PY_NOSQL_COERCE_RE,
-  },
-  {
-    ruleId: 'header-injection-user-input',
-    severity: 'High',
-    message: 'Response header value comes from request input{via} (header injection)',
-    remediation: HEADER_FIX,
-    pattern: /\bheaders\s*\[\s*(?!["']Access-Control-Allow-Origin["']\s*\])[^\]]+\]\s*=(?!=)/gi,
-    firstArgOnly: false,
-    untilEol: true,
-  },
-  {
-    ruleId: 'header-injection-user-input',
-    severity: 'High',
-    message: 'Response header name comes from request input{via} (header injection)',
-    remediation: HEADER_FIX,
-    pattern: /\bheaders\s*\[\s*(?=[^"'\]\n][^\]]*\]\s*=(?!=))/gi,
-    firstArgOnly: true,
-  },
-];
+const JS_TAINT_SINKS: TaintSink[] = buildTaintSinks(rulesJson.taint_sinks.js as JsonTaintSink[]);
+const PY_TAINT_SINKS: TaintSink[] = buildTaintSinks(rulesJson.taint_sinks.py as JsonTaintSink[]);
+
+export const LOADED_TAINT_RULE_IDS = {
+  js: JS_TAINT_SINKS.map((sink) => sink.ruleId),
+  py: PY_TAINT_SINKS.map((sink) => sink.ruleId),
+};
 
 /**
  * Blank comments and string-literal text (keeping newlines and offsets) while keeping

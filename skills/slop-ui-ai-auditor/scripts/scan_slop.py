@@ -282,277 +282,53 @@ class PatternRule:
     extensions: Optional[Tuple[str, ...]] = None
 
 
-# Structural SQL statement start: requires a column list / table name so English prose
-# such as "Select a file from the list" or "select from the menu" does not match.
+# Structural SQL statement start: kept here for Python AST SQL inspection (`PY_SQL_TEXT_RE`).
 SQL_STATEMENT = (
     r"(?:SELECT\s+(?:DISTINCT\s+)?(?:\*|[\w.*()]+(?:\s+AS\s+\w+)?(?:\s*,\s*[\w.*()]+(?:\s+AS\s+\w+)?)*)\s+FROM\s"
     r"|INSERT\s+INTO\s|UPDATE\s+[\w.]+\s+SET\s|DELETE\s+FROM\s)"
 )
 
-LINE_RULES: List[PatternRule] = [
-    # --- Security & API Vulnerabilities ---
-    PatternRule(
-        rule_id="secret-literal",
-        severity="Critical",
-        category="Security & API",
-        message="Possible hardcoded API key or provider secret literal",
-        pattern=re.compile(
-            r"""(?:sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|ghp_[A-Za-z0-9]{36}|AKIA[0-9A-Z]{16})"""
-        ),
-    ),
-    PatternRule(
-        rule_id="client-secret-env",
-        severity="Critical",
-        category="Security & API",
-        message="Secret-like environment variable exposed with client-public prefix",
-        pattern=re.compile(
-            r"""\b(?:VITE|NEXT_PUBLIC|PUBLIC|REACT_APP)_[A-Z0-9_]*(?:SECRET|PRIVATE_KEY|API_KEY|SERVICE_ROLE)\b"""
-        ),
-    ),
-    PatternRule(
-        rule_id="sql-string-interpolation",
-        severity="Critical",
-        category="Security & API",
-        message="Possible SQL query string interpolation/concatenation; use parameterized queries",
-        pattern=re.compile(
-            r"""(?:\.(?:query|execute|raw)\s*\(\s*`[^`]*\$\{"""
-            r"""|(["'])\s*""" + SQL_STATEMENT + r"""(?:(?!\1).)*\1\s*\+(?!\s*["'`])"""
-            r"""|`[^`]*\b""" + SQL_STATEMENT + r"""[^`]*\$\{)""",
-            re.IGNORECASE,
-        ),
-        # Python SQL injection is covered by the AST rule `ast-py-sql-injection`.
-        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"),
-    ),
-    PatternRule(
-        rule_id="shell-command-interpolation",
-        severity="Critical",
-        category="Security & API",
-        message="Shell command built from interpolated or concatenated input; use `execFile`/`spawn` with an argv array",
-        pattern=re.compile(
-            r"""(?:(?<![.\w$])|\b(?:child_process|childProcess|cp)\.)exec\s*\(\s*"""
-            r"""(?:`[^`]*\$\{|(["'])(?:(?!\1).)*\1\s*\+|[A-Za-z_$][\w$.]*\s*\+)"""
-        ),
-        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"),
-    ),
-    PatternRule(
-        rule_id="path-traversal-user-input",
-        severity="Critical",
-        category="Security & API",
-        message="Filesystem path built from request input; resolve and confine it to an allowed base directory",
-        pattern=re.compile(
-            r"""\b(?:sendFile|download|readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|"""
-            r"""appendFile|appendFileSync|unlink|unlinkSync|rmSync|open|send_file|FileResponse|path\.join|path\.resolve|os\.path\.join)"""
-            r"""\s*\((?![^\n]*\b(?:root\s*:|basename\s*\(|secure_filename\s*\())[^\n]*\b(?:req|request)\.(?:query|params|body|args|form|values|files)\b"""
-        ),
-        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
-    ),
-    PatternRule(
-        rule_id="ssrf-user-controlled-url",
-        severity="Critical",
-        category="Security & API",
-        message="Outbound request URL taken directly from request input (SSRF); validate scheme and host against an allowlist",
-        pattern=re.compile(
-            r"""\b(?:fetch|(?:got|needle|request|axios|superagent)(?:\.(?:get|post|put|patch|delete|head|request))?|https?\.(?:get|request)|"""
-            r"""requests\.(?:get|post|put|patch|delete|head|request)|httpx\.(?:get|post|put|patch|delete|request)|urlopen)"""
-            r"""\s*\(\s*(?:`\$\{\s*)?(?:req|request)\.(?:query|params|body|args|form|values|json)\b"""
-        ),
-        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
-    ),
-    PatternRule(
-        rule_id="reflected-cors-origin",
-        severity="High",
-        category="Security & API",
-        message="CORS reflects any request Origin (often with credentials); check the Origin against an explicit allowlist",
-        pattern=re.compile(
-            r"""(?:Access-Control-Allow-Origin["'`]\]?\s*[,:=]\s*(?:req|request)\.(?:headers|header|get)\b[^\n]*origin"""
-            r"""|\borigin\s*:\s*\(?\s*\w+\s*,\s*(\w+)\s*\)?\s*=>\s*\1\s*\(\s*null\s*,\s*(?:true|\w+)\s*\)"""
-            r"""|\bCORS\s*\(\s*\w+\s*,(?![^\n]*\b(?:origins|resources)\s*=)[^\n]*supports_credentials\s*=\s*True)""",
-            re.IGNORECASE,
-        ),
-        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
-    ),
-    PatternRule(
-        rule_id="command-eval-sink",
-        severity="Critical",
-        category="Security & API",
-        message="Dynamic eval or shell execution sink detected; verify zero untrusted input reaches it",
-        pattern=re.compile(
-            r"""(?:\beval\s*\(|\bnew\s+Function\s*\(|\bexecSync\s*\(|\bchild_process\b[^\n]*\bexec\s*\(|\bos\.system\s*\(|shell\s*=\s*True\b)"""
-        ),
-        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
-    ),
-    PatternRule(
-        rule_id="hardcoded-auth-secret-fallback",
-        severity="Critical",
-        category="Security & API",
-        message="Weak hardcoded fallback for JWT/session signing secret",
-        pattern=re.compile(
-            r"""(?:JWT_SECRET|SESSION_SECRET|AUTH_SECRET|COOKIE_SECRET)\s*(?:\|\||\?\?)\s*["'`][^"'`]+["'`]"""
-        ),
-        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
-    ),
-    PatternRule(
-        rule_id="wildcard-cors",
-        severity="High",
-        category="Security & API",
-        message="Wildcard CORS policy detected; verify authenticated endpoints use an explicit origin allowlist",
-        pattern=re.compile(
-            r"""(?:Access-Control-Allow-Origin["'`]?\s*[,:]\s*["'`]\*["'`]|\bcors\s*\(\s*\)|\borigin\s*:\s*(?:["'`]\*["'`]|true\b))"""
-        ),
-        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".toml", ".json"),
-    ),
-    PatternRule(
-        rule_id="dangerous-html",
-        severity="High",
-        category="Security & API",
-        message="Raw HTML injection sink found; verify strict sanitization (especially for AI/user content)",
-        pattern=re.compile(r"""(?:dangerouslySetInnerHTML|v-html\s*=|{@html\b|innerHTML\s*=|document\.write\s*\()"""),
-    ),
-    PatternRule(
-        rule_id="unsafe-js-url",
-        severity="High",
-        category="Security & API",
-        message="Possible `javascript:` URI scheme detected; validate dynamic links to prevent XSS",
-        pattern=re.compile(r"""(?:href|src)\s*=\s*["'`]\s*javascript:""", re.IGNORECASE),
-        extensions=(".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte", ".html"),
-    ),
-    PatternRule(
-        rule_id="localstorage-token",
-        severity="High",
-        category="Security & API",
-        message="Auth/session token stored in browser storage (`localStorage`/`sessionStorage`); vulnerable to XSS exfiltration",
-        pattern=re.compile(
-            r"""\b(?:localStorage|sessionStorage)\.setItem\s*\(\s*["'`][^"'`]*(?:token|jwt|auth|session)[^"'`]*["'`]""",
-            re.IGNORECASE,
-        ),
-        extensions=(".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte"),
-    ),
-    PatternRule(
-        rule_id="tls-verification-disabled",
-        severity="High",
-        category="Security & API",
-        message="TLS certificate verification disabled (`NODE_TLS_REJECT_UNAUTHORIZED=0` or `verify=False`)",
-        pattern=re.compile(r"""(?:NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*["'`]?0|rejectUnauthorized\s*:\s*false|verify\s*=\s*False)"""),
-    ),
-    # --- AI Integration & Broken Fixes ---
-    PatternRule(
-        rule_id="empty-catch",
-        severity="High",
-        category="Broken Fix",
-        message="Empty catch/except block may silently swallow runtime or API failures",
-        pattern=re.compile(r"""(?:catch\s*(?:\([^)]*\))?\s*\{\s*\}|except(?:\s+\w+)?\s*:\s*pass\b)"""),
-    ),
-    PatternRule(
-        rule_id="stale-model-id",
-        severity="Medium",
-        category="AI Integration",
-        message="Potentially stale or deprecated LLM model identifier",
-        pattern=re.compile(
-            r"""["'`](?:gpt-3\.5-turbo[^"'`]*|text-davinci-[^"'`]*|gemini-1\.0-[^"'`]*|gemini-pro|claude-2(?:\.\d)?|claude-instant-[^"'`]*)["'`]"""
-        ),
-    ),
-    PatternRule(
-        rule_id="noop-handler",
-        severity="High",
-        category="AI Slop",
-        message="No-op UI event handler detected (possible dead click or half-wired fix)",
-        pattern=re.compile(
-            r"""\bon[A-Z][A-Za-z]+\s*=\s*\{\s*(?:\(\s*[^)]*\s*\)\s*=>\s*(?:\{\s*\}|null|undefined)|function\s*\([^)]*\)\s*\{\s*\})\s*\}"""
-        ),
-        extensions=(".tsx", ".jsx", ".ts", ".js", ".vue", ".svelte"),
-    ),
-    PatternRule(
-        rule_id="type-escape-hatch",
-        severity="Medium",
-        category="Broken Fix",
-        message="Type safety escape hatch (`as any`, `@ts-ignore`, `# type: ignore`) may hide contract drift",
-        pattern=re.compile(r"""(?:\bas\s+any\b|@ts-ignore\b|@ts-nocheck\b|#\s*type:\s*ignore\b)"""),
-        extensions=(".ts", ".tsx", ".py"),
-    ),
-    PatternRule(
-        rule_id="todo-stub",
-        severity="Medium",
-        category="AI Slop",
-        message="Leftover TODO/FIXME/HACK or unimplemented stub marker",
-        pattern=re.compile(
-            r"""(?:\b(?:TODO|FIXME|HACK|XXX)\b|NotImplementedError|not\s+implemented\s+yet)""",
-            re.IGNORECASE,
-        ),
-    ),
-    PatternRule(
-        rule_id="placeholder-copy",
-        severity="Medium",
-        category="AI Slop",
-        message="Placeholder or mock artifact detected; verify it is not wired into production UI/logic",
-        pattern=re.compile(
-            r"""(?:\blorem\s+ipsum\b|\bcoming\s+soon\b|\b(?:MOCK|DUMMY|FAKE)_[A-Z0-9_]+\b|placeholder\.com|via\.placeholder\.com)""",
-            re.IGNORECASE,
-        ),
-    ),
-    # --- UI/UX, Accessibility & Performance/SEO ---
-    PatternRule(
-        rule_id="focus-outline-removed",
-        severity="High",
-        category="UI/UX & A11y",
-        message="Focus outline removed without obvious `:focus-visible` or `focus:ring` replacement on same line",
-        pattern=re.compile(r"""\boutline-none\b(?![^\n]*(?:focus-visible|focus:ring))"""),
-        extensions=(".tsx", ".jsx", ".vue", ".svelte", ".html", ".css", ".scss"),
-    ),
-    PatternRule(
-        rule_id="browser-alert-dialog",
-        severity="Medium",
-        category="UI/UX & A11y",
-        message="Blocking browser alert/confirm/prompt call; prefer accessible in-app dialogs/toasts",
-        pattern=re.compile(r"""\bwindow\.(?:alert|confirm|prompt)\s*\("""),
-        extensions=(".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte"),
-    ),
-    PatternRule(
-        rule_id="img-missing-alt",
-        severity="Medium",
-        category="Performance & SEO",
-        message="`<img>` tag appears to be missing an `alt` attribute (impacts accessibility & SEO)",
-        pattern=re.compile(r"""<img\b(?![^>]*\balt\s*=)[^>]*>""", re.IGNORECASE),
-        extensions=(".tsx", ".jsx", ".vue", ".svelte", ".html", ".astro"),
-    ),
-    PatternRule(
-        rule_id="render-blocking-script",
-        severity="Medium",
-        category="Performance & SEO",
-        message="External `<script src=...>` without `defer`, `async`, or `type=\"module\"` may block rendering (LCP)",
-        pattern=re.compile(
-            r"""<script\b(?=[^>]*\bsrc\s*=)(?![^>]*(?:\bdefer\b|\basync\b|type\s*=\s*["']module["']))[^>]*>""",
-            re.IGNORECASE,
-        ),
-        extensions=(".html", ".astro"),
-    ),
-]
+RULES_JSON_PATH = Path(__file__).resolve().parent.parent / "rules" / "rules.json"
 
-_LINE_RULE_HINTS: Dict[str, Tuple[Tuple[str, ...], bool]] = {
-    "secret-literal": (("sk-", "AIza", "ghp_", "AKIA"), False),
-    "client-secret-env": (("VITE_", "NEXT_PUBLIC_", "PUBLIC_", "REACT_APP_"), False),
-    "sql-string-interpolation": ((".query", ".execute", ".raw", " from ", "insert into", " set "), True),
-    "shell-command-interpolation": (("exec(", "exec "), False),
-    "path-traversal-user-input": (("req.", "request."), False),
-    "ssrf-user-controlled-url": (("req.", "request."), False),
-    "reflected-cors-origin": (("access-control-allow-origin", "origin", "supports_credentials"), True),
-    "command-eval-sink": (("eval(", "eval ", "new Function", "execSync", "child_process", "os.system", "shell"), False),
-    "hardcoded-auth-secret-fallback": (("JWT_SECRET", "SESSION_SECRET", "AUTH_SECRET", "COOKIE_SECRET"), False),
-    "wildcard-cors": (("Access-Control-Allow-Origin", "cors(", "origin:", "origin :"), False),
-    "dangerous-html": (("dangerouslySetInnerHTML", "v-html", "{@html", "innerHTML", "document.write"), False),
-    "unsafe-js-url": (("javascript:",), True),
-    "localstorage-token": (("localstorage.setitem", "sessionstorage.setitem"), True),
-    "tls-verification-disabled": (("NODE_TLS_REJECT_UNAUTHORIZED", "rejectUnauthorized", "verify"), False),
-    "empty-catch": (("catch", "except"), False),
-    "stale-model-id": (("gpt-3.5-turbo", "text-davinci-", "gemini-1.0-", "gemini-pro", "claude-2", "claude-instant-"), False),
-    "noop-handler": (("={", "= {"), False),
-    "type-escape-hatch": (("as any", "@ts-ignore", "@ts-nocheck", "type:"), False),
-    "todo-stub": (("todo", "fixme", "hack", "xxx", "notimplementederror", "not implemented"), True),
-    "placeholder-copy": (("lorem", "coming soon", "mock_", "dummy_", "fake_", "placeholder.com"), True),
-    "focus-outline-removed": (("outline-none",), False),
-    "browser-alert-dialog": (("window.alert", "window.confirm", "window.prompt"), False),
-    "img-missing-alt": (("<img",), True),
-    "render-blocking-script": (("<script",), True),
-}
+
+def _compile_json_regex(pattern: str, flags_str: str = "") -> Pattern[str]:
+    flags = 0
+    if "i" in flags_str:
+        flags |= re.IGNORECASE
+    if "m" in flags_str:
+        flags |= re.MULTILINE
+    if "s" in flags_str:
+        flags |= re.DOTALL
+    return re.compile(pattern, flags)
+
+
+def _load_rules_json() -> dict:
+    return json.loads(RULES_JSON_PATH.read_text(encoding="utf-8"))
+
+
+_RULES_DATA = _load_rules_json()
+
+LINE_RULES: List[PatternRule] = []
+_LINE_RULE_HINTS: Dict[str, Tuple[Tuple[str, ...], bool]] = {}
+
+for _entry in _RULES_DATA.get("line_rules", []):
+    if _entry.get("engine") == "ts":
+        continue
+    _exts = _entry.get("extensions")
+    LINE_RULES.append(
+        PatternRule(
+            rule_id=_entry["rule_id"],
+            severity=_entry["severity"],
+            category=_entry["category"],
+            message=_entry["message"],
+            pattern=_compile_json_regex(_entry["pattern"], _entry.get("flags", "")),
+            extensions=tuple(_exts) if _exts else None,
+        )
+    )
+    _LINE_RULE_HINTS[_entry["rule_id"]] = (
+        tuple(_entry.get("hints", [])),
+        bool(_entry.get("hints_ignore_case", False)),
+    )
 
 _LINE_RULE_PRECHECKS: List[Tuple[PatternRule, Pattern[str], Tuple[str, ...], bool]] = [
     (
@@ -1165,184 +941,55 @@ class TaintSink:
     extra_sanitizer: Optional[Pattern[str]] = None
 
 
-# Redirects to a fixed same-site path ("/user/" + id) or a url_for(...) target are not open redirects.
-SAME_SITE_REDIRECT_RE = re.compile(r"""^\s*(?:(?:f|F)?["'`]/(?![/\\])|url_for\s*\(|reverse\s*\()""")
-HTML_BUILDING_RE = re.compile(r"<[a-zA-Z!/]|\b\w*(?:html|markup|tmpl)\w*\b", re.IGNORECASE)
-JS_CALLBACK_ARG_RE = re.compile(r"^\s*(?:async\s+)?(?:\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>|function\b)")
-NOSQL_COERCE_RE = re.compile(r"(?<![\w$])(?:String|Number|Boolean|ObjectId|Types\.ObjectId)\s*\(")
-PY_NOSQL_COERCE_RE = re.compile(r"(?<![\w.])(?:str|int|float|bool|ObjectId)\s*\(")
+_SHARED_PATTERNS = _RULES_DATA.get("shared_patterns", {})
+NOSQL_COERCE_RE = _compile_json_regex(_SHARED_PATTERNS["nosql_coerce_js"])
+PY_NOSQL_COERCE_RE = _compile_json_regex(_SHARED_PATTERNS["nosql_coerce_py"])
 
 
-JS_TAINT_SINKS: List[TaintSink] = [
-    TaintSink(
-        "ssrf-user-controlled-url", "Critical", "Security & API",
-        "Outbound request URL comes from request input{via} (SSRF); validate scheme and host against an allowlist",
-        re.compile(r"(?<![\w$.])(?:fetch|(?:got|needle|request|axios|superagent)(?:\.(?:get|post|put|patch|delete|head|request))?|https?\.(?:get|request))\s*\("),
-    ),
-    TaintSink(
-        "path-traversal-user-input", "Critical", "Security & API",
-        "Filesystem path comes from request input{via}; resolve and confine it to an allowed base directory",
-        re.compile(r"(?<![\w$])(?:(?:res|reply)\.(?:sendFile|download)|(?:fs\.(?:promises\.)?|fsp\.)?(?:readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rm|rmSync|readdir|readdirSync)|path\.(?:join|resolve))\s*\("),
-        first_arg_only=False,
-        skip_if=re.compile(r"\broot\s*:"),
-    ),
-    TaintSink(
-        "shell-command-interpolation", "Critical", "Security & API",
-        "Shell command comes from request input{via}; use `execFile`/`spawn` with an argv array",
-        re.compile(r"(?:(?<![\w$.])|\b(?:child_process|childProcess|cp)\.)exec(?:Sync)?\s*\("),
-    ),
-    TaintSink(
-        "reflected-cors-origin", "High", "Security & API",
-        "CORS header echoes the request Origin{via}; check it against an explicit allowlist first",
-        re.compile(r"\.(?:setHeader|header|set)\s*\(\s*[\"'`]Access-Control-Allow-Origin[\"'`]\s*,", re.IGNORECASE),
-    ),
-    TaintSink(
-        "open-redirect-user-input", "Medium", "Security & API",
-        "Redirect target comes from request input{via} (open redirect); allow only relative paths or known hosts",
-        re.compile(r"(?<![\w$])(?:res|reply|ctx)\.redirect\s*\("),
-        first_arg_only=False,
-        skip_if_raw=SAME_SITE_REDIRECT_RE,
-    ),
-    TaintSink(
-        "sql-injection-user-input", "Critical", "Security & API",
-        "SQL query string comes from request input{via} (SQL injection); use parameterized queries or Prisma.sql",
-        re.compile(
-            r"(?<![\w$])(?:db|pool|connection|conn|client|tx|knex|sequelize|prisma|sql|database|pg|mysql)"
-            r"\s*\.\s*(?:query|execute|raw|\$queryRawUnsafe|\$executeRawUnsafe)\s*\("
-        ),
-        first_arg_only=True,
-        skip_if_raw=re.compile(r"^\s*(?:Prisma\.sql|sql)\s*`"),
-    ),
-    TaintSink(
-        "xss-user-input", "High", "Security & API",
-        "HTML response comes from request input{via} (XSS); escape output or use `res.json()`",
-        re.compile(r"(?<![\w$])(?:res|reply)\.(?:send|write)\s*\("),
-        first_arg_only=True,
-        require_raw=HTML_BUILDING_RE,
-    ),
-    TaintSink(
-        "xss-user-input", "High", "Security & API",
-        "DOM HTML sink receives request input{via} (XSS); sanitize with `DOMPurify.sanitize()` or use `textContent`",
-        re.compile(r"(?:\.(?:innerHTML|outerHTML)\s*=(?!=)|dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html\s*:|(?<![\w$])(?:document\.write|[\w$.]+\.insertAdjacentHTML)\s*\()"),
-        first_arg_only=False,
-        until_eol=True,
-    ),
-    TaintSink(
-        "template-injection-user-input", "Critical", "Security & API",
-        "Template source string comes from request input{via} (SSTI); load static templates and pass request values as context",
-        re.compile(r"(?<![\w$])(?:ejs\.render|pug\.render|Handlebars\.compile|nunjucks\.renderString|mustache\.render)\s*\("),
-        first_arg_only=True,
-    ),
-    TaintSink(
-        "code-eval-user-input", "Critical", "Security & API",
-        "Dynamic code evaluation receives request input{via}; avoid `eval`/`new Function`/`vm` and parse structured data",
-        re.compile(r"(?<![\w$.])(?:eval|new\s+Function|vm\.runInNewContext|vm\.runInThisContext|vm\.runInContext|setTimeout|setInterval)\s*\("),
-        first_arg_only=True,
-        skip_if_raw=JS_CALLBACK_ARG_RE,
-    ),
-    TaintSink(
-        "nosql-injection-user-input", "High", "Security & API",
-        "NoSQL query filter uses unvalidated request input{via} (NoSQL injection); pick and coerce explicit fields",
-        re.compile(r"\.(?:find|findOne|findOneAndUpdate|updateOne|updateMany|deleteOne|deleteMany)\s*\("),
-        first_arg_only=True,
-        skip_if_raw=JS_CALLBACK_ARG_RE,
-        extra_sanitizer=NOSQL_COERCE_RE,
-    ),
-    TaintSink(
-        "header-injection-user-input", "High", "Security & API",
-        "Response header name or value comes from request input{via} (header injection); validate against a strict regex",
-        re.compile(
-            r"\.(?:setHeader|header|set)\s*\((?!\s*[\"'`]Access-Control-Allow-Origin[\"'`]\s*,)",
-            re.IGNORECASE,
-        ),
-        first_arg_only=False,
-    ),
-]
+def _build_taint_sinks(entries: List[dict]) -> List[TaintSink]:
+    sinks: List[TaintSink] = []
+    for entry in entries:
+        sinks.append(
+            TaintSink(
+                rule_id=entry["rule_id"],
+                severity=entry["severity"],
+                category=entry["category"],
+                message=entry["message"],
+                pattern=_compile_json_regex(entry["pattern"], entry.get("flags", "")),
+                first_arg_only=bool(entry.get("first_arg_only", True)),
+                until_eol=bool(entry.get("until_eol", False)),
+                require=(
+                    _compile_json_regex(entry["require"], entry.get("require_flags", ""))
+                    if entry.get("require")
+                    else None
+                ),
+                require_raw=(
+                    _compile_json_regex(entry["require_raw"], entry.get("require_raw_flags", ""))
+                    if entry.get("require_raw")
+                    else None
+                ),
+                skip_if=(
+                    _compile_json_regex(entry["skip_if"], entry.get("skip_if_flags", ""))
+                    if entry.get("skip_if")
+                    else None
+                ),
+                skip_if_raw=(
+                    _compile_json_regex(entry["skip_if_raw"], entry.get("skip_if_raw_flags", ""))
+                    if entry.get("skip_if_raw")
+                    else None
+                ),
+                extra_sanitizer=(
+                    _compile_json_regex(entry["extra_sanitizer"], entry.get("extra_sanitizer_flags", ""))
+                    if entry.get("extra_sanitizer")
+                    else None
+                ),
+            )
+        )
+    return sinks
 
-PY_TAINT_SINKS: List[TaintSink] = [
-    TaintSink(
-        "ssrf-user-controlled-url", "Critical", "Security & API",
-        "Outbound request URL comes from request input{via} (SSRF); validate scheme and host against an allowlist",
-        re.compile(r"(?<![\w.])(?:requests\.(?:get|post|put|patch|delete|head|request)|httpx\.(?:get|post|put|patch|delete|request)|(?:urllib\.request\.)?urlopen|\w*session\.(?:get|post|put|delete|request))\s*\("),
-    ),
-    TaintSink(
-        "path-traversal-user-input", "Critical", "Security & API",
-        "Filesystem path comes from request input{via}; resolve and confine it to an allowed base directory",
-        re.compile(r"(?<![\w.])(?:open|send_file|FileResponse|os\.path\.join|os\.remove|os\.unlink|os\.listdir|shutil\.\w+|Path)\s*\("),
-        first_arg_only=False,
-    ),
-    TaintSink(
-        "shell-command-interpolation", "Critical", "Security & API",
-        "Shell command comes from request input{via}; pass an argv list without `shell=True`",
-        re.compile(r"(?<![\w.])(?:os\.system|os\.popen|subprocess\.(?:run|call|Popen|check_output|check_call))\s*\("),
-        first_arg_only=False,
-        require=re.compile(r"os\.(?:system|popen)|shell\s*=\s*True"),
-    ),
-    TaintSink(
-        "reflected-cors-origin", "High", "Security & API",
-        "CORS header echoes the request Origin{via}; check it against an explicit allowlist first",
-        re.compile(r"\bheaders\s*\[\s*[\"']Access-Control-Allow-Origin[\"']\s*\]\s*=", re.IGNORECASE),
-        until_eol=True,
-    ),
-    TaintSink(
-        "open-redirect-user-input", "Medium", "Security & API",
-        "Redirect target comes from request input{via} (open redirect); allow only relative paths or known hosts",
-        re.compile(r"(?<![\w.])(?:redirect|RedirectResponse|HttpResponseRedirect)\s*\("),
-        first_arg_only=False,
-        skip_if_raw=SAME_SITE_REDIRECT_RE,
-    ),
-    TaintSink(
-        "sql-injection-user-input", "Critical", "Security & API",
-        "SQL query string comes from request input{via} (SQL injection); pass bound parameters to `execute(sql, params)`",
-        re.compile(r"(?<![\w.])(?:(?:cursor|cur|conn|connection|session|engine|db)\.execute|text)\s*\("),
-        first_arg_only=True,
-    ),
-    TaintSink(
-        "xss-user-input", "High", "Security & API",
-        "HTML response comes from request input{via} (XSS); escape with `html.escape()` or `bleach.clean()`",
-        re.compile(r"(?<![\w.])(?:HttpResponse|make_response)\s*\("),
-        first_arg_only=True,
-        require_raw=HTML_BUILDING_RE,
-    ),
-    TaintSink(
-        "xss-user-input", "High", "Security & API",
-        "Unsafe HTML wrapper receives request input{via} (XSS); sanitize with `html.escape()` or `bleach.clean()` first",
-        re.compile(r"(?<![\w.])(?:Markup|mark_safe)\s*\("),
-        first_arg_only=True,
-    ),
-    TaintSink(
-        "template-injection-user-input", "Critical", "Security & API",
-        "Template source string comes from request input{via} (SSTI); render static template files with context variables",
-        re.compile(r"(?<![\w.])(?:render_template_string|Template|from_string)\s*\("),
-        first_arg_only=True,
-    ),
-    TaintSink(
-        "code-eval-user-input", "Critical", "Security & API",
-        "Dynamic code execution receives request input{via}; use `ast.literal_eval()` or `json.loads()` instead",
-        re.compile(r"(?<![\w.])(?:eval|exec|compile)\s*\("),
-        first_arg_only=True,
-    ),
-    TaintSink(
-        "nosql-injection-user-input", "High", "Security & API",
-        "NoSQL query filter uses unvalidated request dict{via} (NoSQL injection); pick and coerce explicit fields",
-        re.compile(r"\.(?:find|find_one|update_one|update_many|delete_one|delete_many)\s*\("),
-        first_arg_only=True,
-        extra_sanitizer=PY_NOSQL_COERCE_RE,
-    ),
-    TaintSink(
-        "header-injection-user-input", "High", "Security & API",
-        "Response header value comes from request input{via} (header injection); validate against a strict regex",
-        re.compile(r"""\bheaders\s*\[\s*(?!["']Access-Control-Allow-Origin["']\s*\])[^\]]+\]\s*=(?!=)""", re.IGNORECASE),
-        first_arg_only=False,
-        until_eol=True,
-    ),
-    TaintSink(
-        "header-injection-user-input", "High", "Security & API",
-        "Response header name comes from request input{via} (header injection); validate against a strict regex",
-        re.compile(r"""\bheaders\s*\[\s*(?=[^"'\]\n][^\]]*\]\s*=(?!=))""", re.IGNORECASE),
-        first_arg_only=True,
-    ),
-]
+
+JS_TAINT_SINKS: List[TaintSink] = _build_taint_sinks(_RULES_DATA.get("taint_sinks", {}).get("js", []))
+PY_TAINT_SINKS: List[TaintSink] = _build_taint_sinks(_RULES_DATA.get("taint_sinks", {}).get("py", []))
 
 
 _JS_CODE_TOKEN_RE = re.compile(r"['\"`/]")
@@ -3519,7 +3166,7 @@ def scan_repository(
         if ext:
             ext_counts[ext] += 1
 
-        if path.name in _SKIPPED_BASENAMES:
+        if path.name in _SKIPPED_BASENAMES or rel == "rules/rules.json" or rel.endswith("/rules/rules.json"):
             continue
 
         try:

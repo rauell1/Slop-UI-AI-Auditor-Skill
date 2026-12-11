@@ -92,15 +92,21 @@ for multi-process scanning on large repositories. Inline suppressions require
 a non-empty reason: `// slop-ignore: <rule-id> <reason>` (JS/TS) or
 `# slop-ignore: <rule-id> <reason>` (Python).
 
-The scanner runs Python stdlib AST checks, comment-stripped multi-line JS/TS
-checks, and repository-wide request-input tracking across 11 sink classes:
-SSRF (`ssrf-user-controlled-url`), path traversal (`path-traversal-user-input`),
-shell commands (`shell-command-interpolation`), reflected CORS
-(`reflected-cors-origin`), open redirects (`open-redirect-user-input`),
-SQL injection (`sql-injection-user-input`), XSS (`xss-user-input`),
-template injection (`template-injection-user-input`), dynamic code eval
-(`code-eval-user-input`), NoSQL injection (`nosql-injection-user-input`),
-and response header injection (`header-injection-user-input`).
+The scanner loads its shared line rules and taint sinks from
+`rules/rules.json` and runs Python stdlib AST checks, comment-stripped
+multi-line JS/TS checks, and repository-wide request-input tracking across 12
+sink classes: SSRF (`ssrf-user-controlled-url`), path traversal
+(`path-traversal-user-input`), shell commands (`shell-command-interpolation`),
+reflected CORS (`reflected-cors-origin`), open redirects
+(`open-redirect-user-input`), SQL injection (`sql-injection-user-input`), XSS
+(`xss-user-input`), template injection (`template-injection-user-input`),
+dynamic code eval (`code-eval-user-input`), NoSQL injection
+(`nosql-injection-user-input`, High on raw document filters), ORM operator
+injection (`orm-operator-injection-user-input`, Medium on uncoerced
+Sequelize/TypeORM/Prisma `where` objects), and response header injection
+(`header-injection-user-input`: High on tainted header names and Python headers,
+Medium on `Set-Cookie`/`Location` values in JS/Node, Low on other static header
+values in JS/Node).
 
 Request sources cover Express/Fastify, Koa, Next.js App Router route handlers
 and page `searchParams`/`params`, NestJS parameter decorators (`@Query`,

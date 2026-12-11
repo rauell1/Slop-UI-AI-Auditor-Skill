@@ -22,15 +22,15 @@ jobs:
   scanner:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ['3.8', '3.12']
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-      - run: python3 skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py
-      - run: python3 -m unittest discover -s skills/slop-ui-ai-auditor/tests -v
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install ${{ matrix.python-version }}
+      - run: uv run --python ${{ matrix.python-version }} python skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py
+      - run: uv run --python ${{ matrix.python-version }} python -m unittest discover -s skills/slop-ui-ai-auditor/tests -v
 
   browser-bench:
     runs-on: ubuntu-latest
@@ -55,6 +55,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
+      - run: npx tsx scripts/check-rules-sync.ts
       - run: python3 skills/slop-ui-ai-auditor/tests/parity_dump.py > /tmp/parity_py.txt
       - run: npx tsx scripts/parity.ts > /tmp/parity_ts.txt
       - run: diff -u /tmp/parity_py.txt /tmp/parity_ts.txt
