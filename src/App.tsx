@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   CheckSquare,
   Compass,
@@ -19,15 +19,29 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { BenchmarkView } from './components/BenchmarkView';
-import { ChecklistView } from './components/ChecklistView';
-import { DomainBlueprintsView } from './components/DomainBlueprintsView';
-import { FileExplorerView } from './components/FileExplorerView';
-import { InstallPromptsView } from './components/InstallPromptsView';
-import { ScannerSandboxView } from './components/ScannerSandboxView';
 import { DOMAIN_BLUEPRINTS } from './lib/domainBlueprints';
 import { AUDIT_CHECKLIST_ITEMS, SKILL_FILES, SKILL_NAME } from './lib/skillBundle';
 import { createZipBlob, triggerDownload } from './lib/zip';
+
+// Each section loads on demand so the first paint only ships the shell.
+const BenchmarkView = lazy(() =>
+  import('./components/BenchmarkView').then((m) => ({ default: m.BenchmarkView })),
+);
+const ChecklistView = lazy(() =>
+  import('./components/ChecklistView').then((m) => ({ default: m.ChecklistView })),
+);
+const DomainBlueprintsView = lazy(() =>
+  import('./components/DomainBlueprintsView').then((m) => ({ default: m.DomainBlueprintsView })),
+);
+const FileExplorerView = lazy(() =>
+  import('./components/FileExplorerView').then((m) => ({ default: m.FileExplorerView })),
+);
+const InstallPromptsView = lazy(() =>
+  import('./components/InstallPromptsView').then((m) => ({ default: m.InstallPromptsView })),
+);
+const ScannerSandboxView = lazy(() =>
+  import('./components/ScannerSandboxView').then((m) => ({ default: m.ScannerSandboxView })),
+);
 
 type WorkspaceSection = 'files' | 'domains' | 'checklist' | 'scanner' | 'benchmarks' | 'install';
 type ThemeMode = 'light' | 'dark';
@@ -319,6 +333,13 @@ export default function App() {
 
         {/* Main Content Viewport */}
         <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+          <Suspense
+            fallback={
+              <p role="status" className="py-12 text-center text-sm opacity-70">
+                Loading section…
+              </p>
+            }
+          >
           {activeSection === 'files' && (
             <>
               <div className="space-y-2 max-w-3xl">
@@ -366,6 +387,7 @@ export default function App() {
               onDownloadBundle={handleDownloadBundle}
             />
           )}
+          </Suspense>
         </main>
       </div>
     </div>

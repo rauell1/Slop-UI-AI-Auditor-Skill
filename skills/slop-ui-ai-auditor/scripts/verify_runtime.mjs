@@ -11,6 +11,9 @@
  *   node verify_runtime.mjs <http(s)://url> [--format markdown|json] [--fail-on high]
  */
 
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 const SEVERITY_RANK = { Critical: 0, High: 1, Medium: 2, Low: 3 };
@@ -185,21 +188,78 @@ function auditHeadersAndHtml(parsedUrl, response, html, ttfbMs) {
   return findings;
 }
 
-async function runOptionalPlaywrightAudit(url) {
-  let playwright;
+/**
+ * Locate Playwright. A bare ESM `import()` only searches node_modules next to this
+ * script, so also try the audited project (cwd), NODE_PATH entries, and the global
+ * npm root, where agent sandboxes and CI images usually install it.
+ */
+async function loadPlaywright() {
+  const attempts = [];
   try {
-    playwright = await import('playwright');
-  } catch {
+    return await import('playwright');
+  } catch (err) {
+    attempts.push(`import: ${err.code ?? err.message}`);
+  }
+
+  const projectRequire = createRequire(path.join(process.cwd(), 'noop.js'));
+  try {
+    return projectRequire('playwright');
+  } catch (err) {
+    attempts.push(`cwd: ${err.code ?? err.message}`);
+  }
+
+  const moduleDirs = (process.env.NODE_PATH ?? '').split(path.delimiter).filter(Boolean);
+  try {
+    const globalRoot = execFileSync('npm', ['root', '-g'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      shell: process.platform === 'win32',
+    }).trim();
+    if (globalRoot) moduleDirs.push(globalRoot);
+  } catch (err) {
+    attempts.push(`npm root -g: ${err.code ?? err.message}`);
+  }
+
+  for (const dir of moduleDirs) {
+    try {
+      return projectRequire(path.join(dir, 'playwright'));
+    } catch (err) {
+      attempts.push(`${dir}: ${err.code ?? err.message}`);
+    }
+  }
+
+  if (process.env.SLOP_VERIFY_DEBUG) {
+    console.error(`[verify_runtime] Playwright not found (${attempts.join('; ')})`);
+  }
+  return null;
+}
+
+async function runOptionalPlaywrightAudit(url) {
+  const playwright = await loadPlaywright();
+  if (!playwright) {
     return {
       status: 'unverified',
-      reason: 'Optional `playwright` package not installed; ran zero-dependency HTTP/HTML audit only.',
+      reason:
+        'Optional `playwright` package not found (checked local, project, NODE_PATH, and global npm installs); ran zero-dependency HTTP/HTML audit only.',
       viewports: [],
       consoleErrors: [],
       findings: [],
     };
   }
 
-  const browser = await playwright.chromium.launch({ headless: true });
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+  } catch (err) {
+    return {
+      status: 'unverified',
+      reason: `Playwright is installed but Chromium failed to launch (${String(err.message ?? err).split('\n')[0]}); run \`npx playwright install chromium\`.`,
+      viewports: [],
+      consoleErrors: [],
+      findings: [],
+    };
+  }
   const findings = [];
   const viewports = [];
   const consoleErrors = [];

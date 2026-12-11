@@ -110,6 +110,10 @@ const MAX_UPLOAD_FILE_BYTES = 512 * 1024;
 const DUPLICATE_NAME_RE =
   /(?:^|[._-])(v2|v3|old|bak|backup|copy|legacy|temp|tmp|new|unused)(?:[._-]|$)/i;
 
+// Structural SQL statement start: requires a column list or table name so English
+// prose such as "Select a file from the list" does not match.
+const SQL_STATEMENT = String.raw`(?:SELECT\s+(?:DISTINCT\s+)?(?:\*|[\w.*()]+(?:\s+AS\s+\w+)?(?:\s*,\s*[\w.*()]+(?:\s+AS\s+\w+)?)*)\s+FROM\s|INSERT\s+INTO\s|UPDATE\s+[\w.]+\s+SET\s|DELETE\s+FROM\s)`;
+
 const LINE_RULES: RuleDefinition[] = [
   // --- Security & API Vulnerabilities ---
   {
@@ -134,9 +138,64 @@ const LINE_RULES: RuleDefinition[] = [
     category: 'Security & API',
     message: 'Possible SQL query string interpolation or concatenation',
     remediation: 'Use parameterized queries or prepared statements (`$1`, `?`, or typed ORM query builders) exclusively.',
-    pattern:
-      /(?:\.(?:query|execute|raw)\s*\(\s*(?:`[^`]*\$\{|f["'][^"']*\{|["'][^"']*(?:SELECT|INSERT|UPDATE|DELETE)\b[^"']*["']\s*\+))/i,
+    pattern: new RegExp(
+      String.raw`(?:\.(?:query|execute|raw)\s*\(\s*\x60[^\x60]*\$\{` +
+        String.raw`|(["'])\s*${SQL_STATEMENT}(?:(?!\1).)*\1\s*\+` +
+        String.raw`|\x60[^\x60]*\b${SQL_STATEMENT}[^\x60]*\$\{` +
+        String.raw`|\bf(["'])(?:(?!\2).)*\b${SQL_STATEMENT}(?:(?!\2).)*\{` +
+        String.raw`|(["'])\s*${SQL_STATEMENT}(?:(?!\3).)*\3\s*(?:%|\.format\s*\())`,
+      'i',
+    ),
     extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py'],
+  },
+  {
+    ruleId: 'shell-command-interpolation',
+    severity: 'Critical',
+    category: 'Security & API',
+    message: 'Shell command built from interpolated or concatenated input',
+    remediation: 'Use `execFile`/`spawn` with an argv array (no shell) and validate each argument against an allowlist.',
+    pattern:
+      /(?:(?<![.\w$])|\b(?:child_process|childProcess|cp)\.)exec\s*\(\s*(?:`[^`]*\$\{|(["'])(?:(?!\1).)*\1\s*\+|[A-Za-z_$][\w$.]*\s*\+)/,
+    extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'],
+  },
+  {
+    ruleId: 'path-traversal-user-input',
+    severity: 'Critical',
+    category: 'Security & API',
+    message: 'Filesystem path built from request input (path traversal)',
+    remediation: 'Resolve the path, confirm it stays inside an allowed base directory, and reject `..` segments and absolute paths.',
+    pattern:
+      /\b(?:sendFile|download|readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|open|send_file|FileResponse|path\.join|path\.resolve|os\.path\.join)\s*\([^\n]*\b(?:req|request)\.(?:query|params|body|args|form|values|files)\b/,
+    extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py'],
+  },
+  {
+    ruleId: 'ssrf-user-controlled-url',
+    severity: 'Critical',
+    category: 'Security & API',
+    message: 'Outbound request URL taken directly from request input (SSRF)',
+    remediation: 'Parse the URL, allow only `https:`, check the host against an allowlist, and block private/link-local IP ranges.',
+    pattern:
+      /\b(?:fetch|got|needle|request|axios(?:\.(?:get|post|put|patch|delete|head|request))?|https?\.(?:get|request)|requests\.(?:get|post|put|patch|delete|head|request)|httpx\.(?:get|post|put|patch|delete|request)|urlopen)\s*\(\s*(?:`\$\{\s*)?(?:req|request)\.(?:query|params|body|args|form|values|json)\b/,
+    extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py'],
+  },
+  {
+    ruleId: 'reflected-cors-origin',
+    severity: 'High',
+    category: 'Security & API',
+    message: 'CORS reflects any request Origin (often with credentials)',
+    remediation: 'Compare the Origin against an explicit allowlist before echoing it, and never combine reflection with credentials.',
+    pattern:
+      /(?:Access-Control-Allow-Origin["'`]\]?\s*[,:=]\s*(?:req|request)\.(?:headers|header|get)\b[^\n]*origin|\borigin\s*:\s*\(?\s*\w+\s*,\s*(\w+)\s*\)?\s*=>\s*\1\s*\(\s*null\s*,\s*(?:true|\w+)\s*\)|\bCORS\s*\(\s*\w+\s*,(?![^\n]*\b(?:origins|resources)\s*=)[^\n]*supports_credentials\s*=\s*True)/i,
+    extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py'],
+  },
+  {
+    ruleId: 'debug-mode-enabled',
+    severity: 'High',
+    category: 'Security & API',
+    message: 'Debug mode hard-enabled (exposes stack traces and debug consoles in production)',
+    remediation: 'Drive debug mode from an environment variable that defaults to off in production.',
+    pattern: /(?:\.run\s*\([^\n]*\bdebug\s*=\s*True\b|^\s*DEBUG\s*=\s*True\b)/,
+    extensions: ['.py'],
   },
   {
     ruleId: 'command-eval-sink',

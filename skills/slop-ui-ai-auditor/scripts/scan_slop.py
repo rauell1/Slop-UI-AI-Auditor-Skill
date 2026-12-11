@@ -29,7 +29,7 @@ import time
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Pattern, Tuple
+from typing import Dict, Iterable, List, Optional, Pattern, Set, Tuple
 
 IGNORED_DIRS = {
     ".git",
@@ -249,6 +249,13 @@ class PatternRule:
     extensions: Optional[Tuple[str, ...]] = None
 
 
+# Structural SQL statement start: requires a column list / table name so English prose
+# such as "Select a file from the list" or "select from the menu" does not match.
+SQL_STATEMENT = (
+    r"(?:SELECT\s+(?:DISTINCT\s+)?(?:\*|[\w.*()]+(?:\s+AS\s+\w+)?(?:\s*,\s*[\w.*()]+(?:\s+AS\s+\w+)?)*)\s+FROM\s"
+    r"|INSERT\s+INTO\s|UPDATE\s+[\w.]+\s+SET\s|DELETE\s+FROM\s)"
+)
+
 LINE_RULES: List[PatternRule] = [
     # --- Security & API Vulnerabilities ---
     PatternRule(
@@ -275,7 +282,58 @@ LINE_RULES: List[PatternRule] = [
         category="Security & API",
         message="Possible SQL query string interpolation/concatenation; use parameterized queries",
         pattern=re.compile(
-            r"""(?:\.(?:query|execute|raw)\s*\(\s*(?:`[^`]*\$\{|f["'][^"']*\{|["'][^"']*(?:SELECT|INSERT|UPDATE|DELETE)\b[^"']*["']\s*\+))""",
+            r"""(?:\.(?:query|execute|raw)\s*\(\s*`[^`]*\$\{"""
+            r"""|(["'])\s*""" + SQL_STATEMENT + r"""(?:(?!\1).)*\1\s*\+"""
+            r"""|`[^`]*\b""" + SQL_STATEMENT + r"""[^`]*\$\{)""",
+            re.IGNORECASE,
+        ),
+        # Python SQL injection is covered by the AST rule `ast-py-sql-injection`.
+        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"),
+    ),
+    PatternRule(
+        rule_id="shell-command-interpolation",
+        severity="Critical",
+        category="Security & API",
+        message="Shell command built from interpolated or concatenated input; use `execFile`/`spawn` with an argv array",
+        pattern=re.compile(
+            r"""(?:(?<![.\w$])|\b(?:child_process|childProcess|cp)\.)exec\s*\(\s*"""
+            r"""(?:`[^`]*\$\{|(["'])(?:(?!\1).)*\1\s*\+|[A-Za-z_$][\w$.]*\s*\+)"""
+        ),
+        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"),
+    ),
+    PatternRule(
+        rule_id="path-traversal-user-input",
+        severity="Critical",
+        category="Security & API",
+        message="Filesystem path built from request input; resolve and confine it to an allowed base directory",
+        pattern=re.compile(
+            r"""\b(?:sendFile|download|readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|"""
+            r"""appendFile|appendFileSync|unlink|unlinkSync|rmSync|open|send_file|FileResponse|path\.join|path\.resolve|os\.path\.join)"""
+            r"""\s*\([^\n]*\b(?:req|request)\.(?:query|params|body|args|form|values|files)\b"""
+        ),
+        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
+    ),
+    PatternRule(
+        rule_id="ssrf-user-controlled-url",
+        severity="Critical",
+        category="Security & API",
+        message="Outbound request URL taken directly from request input (SSRF); validate scheme and host against an allowlist",
+        pattern=re.compile(
+            r"""\b(?:fetch|got|needle|request|axios(?:\.(?:get|post|put|patch|delete|head|request))?|https?\.(?:get|request)|"""
+            r"""requests\.(?:get|post|put|patch|delete|head|request)|httpx\.(?:get|post|put|patch|delete|request)|urlopen)"""
+            r"""\s*\(\s*(?:`\$\{\s*)?(?:req|request)\.(?:query|params|body|args|form|values|json)\b"""
+        ),
+        extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
+    ),
+    PatternRule(
+        rule_id="reflected-cors-origin",
+        severity="High",
+        category="Security & API",
+        message="CORS reflects any request Origin (often with credentials); check the Origin against an explicit allowlist",
+        pattern=re.compile(
+            r"""(?:Access-Control-Allow-Origin["'`]\]?\s*[,:=]\s*(?:req|request)\.(?:headers|header|get)\b[^\n]*origin"""
+            r"""|\borigin\s*:\s*\(?\s*\w+\s*,\s*(\w+)\s*\)?\s*=>\s*\1\s*\(\s*null\s*,\s*(?:true|\w+)\s*\)"""
+            r"""|\bCORS\s*\(\s*\w+\s*,(?![^\n]*\b(?:origins|resources)\s*=)[^\n]*supports_credentials\s*=\s*True)""",
             re.IGNORECASE,
         ),
         extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
@@ -649,6 +707,22 @@ def _strip_js_comments(source: str) -> str:
     return re.sub(r"/\*[\s\S]*?\*/|(?<![:\\])//[^\n]*", _blank_match, source)
 
 
+PY_SQL_TEXT_RE = re.compile(r"\b" + SQL_STATEMENT, re.IGNORECASE)
+
+
+def _ast_literal_text(node: ast.AST) -> str:
+    """Concatenate the constant string parts of an f-string / BinOp / .format() expression."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(v.value for v in node.values if isinstance(v, ast.Constant) and isinstance(v.value, str))
+    if isinstance(node, ast.BinOp):
+        return _ast_literal_text(node.left) + " " + _ast_literal_text(node.right)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        return _ast_literal_text(node.func.value)
+    return ""
+
+
 def analyze_python_ast(rel: str, content: str, lines: List[str]) -> List[Finding]:
     """Run stdlib AST checks on Python modules (ignores comments and string literals)."""
     hits: List[Finding] = []
@@ -657,6 +731,7 @@ def analyze_python_ast(rel: str, content: str, lines: List[str]) -> List[Finding
     except SyntaxError:
         return hits
 
+    seen: Set[Tuple[str, int]] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ExceptHandler):
             is_empty_body = all(
@@ -753,6 +828,74 @@ def analyze_python_ast(rel: str, content: str, lines: List[str]) -> List[Finding
                                 snippet=snippet,
                             )
                         )
+        # SQL text built via f-string, `+`, `%` or `.format()` (multi-line aware)
+        sql_node = None
+        if isinstance(node, ast.JoinedStr) and any(isinstance(v, ast.FormattedValue) for v in node.values):
+            sql_node = node
+        elif (
+            isinstance(node, ast.BinOp)
+            and isinstance(node.op, (ast.Add, ast.Mod))
+            and not all(isinstance(n, ast.Constant) for n in ast.walk(node) if not isinstance(n, (ast.BinOp, ast.operator)))
+        ):
+            sql_node = node
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "format"
+            and isinstance(node.func.value, ast.Constant)
+        ):
+            sql_node = node
+        if sql_node is not None:
+            literal = _ast_literal_text(sql_node)
+            if literal and PY_SQL_TEXT_RE.search(literal):
+                line_no = getattr(sql_node, "lineno", 1)
+                key = ("ast-py-sql-injection", line_no)
+                if key not in seen:
+                    seen.add(key)
+                    hits.append(
+                        Finding(
+                            severity="Critical",
+                            category="Security & API",
+                            rule_id="ast-py-sql-injection",
+                            file=rel,
+                            line=line_no,
+                            message="Python AST: SQL built with f-string/`+`/`%`/`.format()`; pass parameters to `execute(sql, params)`",
+                            snippet=lines[line_no - 1].strip()[:120] if 1 <= line_no <= len(lines) else "",
+                        )
+                    )
+
+        # Debug mode enabled: `app.run(debug=True)` or Django `DEBUG = True` in settings.py
+        debug_line = 0
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run"
+            and any(
+                kw.arg == "debug" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+                for kw in node.keywords
+            )
+        ):
+            debug_line = getattr(node, "lineno", 1)
+        elif (
+            isinstance(node, ast.Assign)
+            and Path(rel).name == "settings.py"
+            and any(isinstance(t, ast.Name) and t.id == "DEBUG" for t in node.targets)
+            and isinstance(node.value, ast.Constant)
+            and node.value.value is True
+        ):
+            debug_line = getattr(node, "lineno", 1)
+        if debug_line:
+            hits.append(
+                Finding(
+                    severity="High",
+                    category="Security & API",
+                    rule_id="ast-py-debug-mode",
+                    file=rel,
+                    line=debug_line,
+                    message="Python AST: debug mode hard-enabled; exposes stack traces (and the Werkzeug console) in production",
+                    snippet=lines[debug_line - 1].strip()[:120] if 1 <= debug_line <= len(lines) else "",
+                )
+            )
     return hits
 
 
