@@ -1,8 +1,15 @@
 # slop-ui-ai-auditor
 
-**Reusable, project-agnostic multi-file Agent Skill and interactive workbench for eliminating AI slop, hardening full-stack APIs and security boundaries, auditing Performance & SEO, and upgrading interfaces into domain-authentic 21st-century design systems.**
+> **About:** Reusable 7-file Agent Skill (`SKILL.md`) and local workbench to eliminate AI slop, harden full-stack APIs & security, audit Core Web Vitals/SEO, and apply README-first 21st-century UI/UX redesigns.
+>
+> **Topics:** `agent-skills` · `skill-md` · `ai-coding` · `code-audit` · `security-audit` · `api-security` · `ui-ux` · `design-systems` · `core-web-vitals` · `seo` · `static-analysis` · `github-actions` · `claude-code` · `codex` · `gemini-cli` · `cursor`
 
 Built on the open `SKILL.md` standard with progressive disclosure, a zero-dependency Python 3 pre-scanner (with CI/CD severity gates and `.slopignore`), and a local-only React + Tailwind workbench.
+
+> **Tip (GitHub sidebar):** GitHub does not auto-sync its right-hand **About** description or **Topics** from committed files. Set them in GitHub via the gear icon next to **About**, or run:
+> ```bash
+> gh repo edit --description "Reusable 7-file Agent Skill (SKILL.md) and local workbench to eliminate AI slop, harden full-stack APIs & security, audit Core Web Vitals/SEO, and apply README-first 21st-century UI/UX redesigns." --add-topic agent-skills,skill-md,ai-coding,code-audit,security-audit,api-security,ui-ux,design-systems,core-web-vitals,seo,static-analysis,github-actions,claude-code,codex,gemini-cli,cursor
+> ```
 
 ---
 
@@ -41,7 +48,7 @@ skills/slop-ui-ai-auditor/
 - **Skill Package Explorer:** Browse all 7 skill files in rendered Markdown preview or line-numbered raw source, copy individual files, or export the complete `slop-ui-ai-auditor.zip` bundle in one click.
 - **Domain Blueprints & README Auto-Detector:** Paste or upload a project's `README.md` to automatically detect the matching industry blueprint, extract existing CSS brand colors, inspect typography/palette/UX structures, and send presets straight to the Prompt Builder.
 - **4-Domain Interactive Audit Checklist:** Searchable, filterable checklists parsed directly from the reference playbooks (`Security & APIs`, `21st-C UI/UX`, `Performance & SEO`, `AI & Slop`) with local progress persistence and Markdown sign-off export.
-- **Local Security, SEO & Slop Scanner:** Test single snippets or drop an entire local project folder into the browser (100% client-side—zero files leave your device) to run deterministic security, slop, and SEO rules, auto-detect industry/brand tokens, and download `.md` or `.json` reports.
+- **Real-Time Security, SEO & Slop Scanner:** Audit single snippets, connect a local project folder with **Live Folder Watch** (auto-re-scans whenever you save files in your editor), or paste any **public GitHub repository URL** to scan live metadata (including missing GitHub About/Topics checks), auto-detect industry/brand tokens, and export `.md` or `.json` reports.
 - **Prompt Builder & GitHub Actions CI Generator:** Generate tailored prompts for any stack/domain and copy ready-to-use GitHub Actions PR workflows (`--fail-on high|critical`) plus `.slopignore` configs.
 - **Light & Dark Theme Support:** Built-in appearance switcher with full contrast parity across every view.
 
@@ -74,6 +81,9 @@ python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py /path/to/repo --format js
 
 # CI/CD Pull Request gate (exits 1 if High or Critical leads exist; honors .slopignore)
 python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --format markdown --fail-on high --exclude 'tests/fixtures/*'
+
+# Real-time watch mode (re-scans on file save with +new / -resolved deltas)
+python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --watch --interval 2
 ```
 
 ---

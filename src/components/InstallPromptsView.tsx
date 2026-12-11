@@ -114,6 +114,8 @@ jobs:
   );
 
   const cliCommand = `python3 .agents/skills/slop-ui-ai-auditor/scripts/scan_slop.py . --format markdown --fail-on ${ciFailOn}`;
+  const watchCliCommand =
+    'python3 .agents/skills/slop-ui-ai-auditor/scripts/scan_slop.py . --watch --interval 2';
 
   const copyText = async (key: string, value: string) => {
     try {
@@ -394,32 +396,62 @@ jobs:
           </table>
         </div>
 
-        <div className="px-6 py-4 bg-slate-50 dark:bg-slate-950/60 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
-              Run the deterministic pre-scanner with CI exit gating
+        <div className="px-6 py-4 bg-slate-50 dark:bg-slate-950/60 border-t border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                Run the deterministic pre-scanner with CI exit gating
+              </div>
+              <code className="mt-1 block text-xs font-mono text-slate-600 dark:text-slate-400 overflow-x-auto">
+                {cliCommand}
+              </code>
             </div>
-            <code className="mt-1 block text-xs font-mono text-slate-600 dark:text-slate-400 overflow-x-auto">
-              {cliCommand}
-            </code>
+            <button
+              type="button"
+              onClick={() => copyText('cli', cliCommand)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
+            >
+              {copiedKey === 'cli' ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  <span>Copied Command</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Copy CLI</span>
+                </>
+              )}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => copyText('cli', cliCommand)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
-          >
-            {copiedKey === 'cli' ? (
-              <>
-                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                <span>Copied Command</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Copy CLI</span>
-              </>
-            )}
-          </button>
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                Run in real-time watch mode (live +new / -resolved deltas on save)
+              </div>
+              <code className="mt-1 block text-xs font-mono text-slate-600 dark:text-slate-400 overflow-x-auto">
+                {watchCliCommand}
+              </code>
+            </div>
+            <button
+              type="button"
+              onClick={() => copyText('cli-watch', watchCliCommand)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
+            >
+              {copiedKey === 'cli-watch' ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  <span>Copied Watch CLI</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Copy Watch CLI</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </section>
     </div>

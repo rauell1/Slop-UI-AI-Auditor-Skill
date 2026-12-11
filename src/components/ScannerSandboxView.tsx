@@ -1,5 +1,25 @@
-import { type ChangeEvent, type DragEvent, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Check, Copy, Download, FolderUp, Trash2, Upload } from 'lucide-react';
+import {
+  type ChangeEvent,
+  type DragEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { ArrowRight, Check, Copy, Download, Trash2 } from 'lucide-react';
+import {
+  diffSignatures,
+  pickLocalDirectoryHandle,
+  readDirectoryTree,
+  supportsLiveFolderWatch,
+  type DirectoryHandleLike,
+} from '../lib/folderWatch';
+import {
+  fetchPublicGitHubRepo,
+  type GitHubFetchProgress,
+  type GitHubFetchResult,
+} from '../lib/githubScanner';
 import {
   formatMultiFileMarkdownReport,
   SAMPLE_FIXTURES,
@@ -12,43 +32,102 @@ import {
   type UploadedSourceFile,
 } from '../lib/slopScanner';
 import { triggerDownload } from '../lib/zip';
+import { GitHubRepoInputPanel } from './GitHubRepoPanel';
+import { LocalFolderWatchPanel } from './LocalFolderWatchPanel';
+import {
+  ScanFindingsPanel,
+  type ScannerViewMode,
+  type SeverityFilter,
+} from './ScanFindingsPanel';
 
 interface ScannerSandboxViewProps {
   onApplyDetectedDomain: (blueprintId: string) => void;
 }
 
-type ScannerMode = 'snippet' | 'folder';
-type SeverityFilter = 'All' | Severity;
-
-function severityStyle(severity: Severity): string {
-  switch (severity) {
-    case 'Critical':
-      return 'text-red-700 dark:text-red-400 font-semibold';
-    case 'High':
-      return 'text-amber-700 dark:text-amber-400 font-semibold';
-    case 'Medium':
-      return 'text-slate-700 dark:text-slate-300 font-medium';
-    case 'Low':
-      return 'text-slate-500 dark:text-slate-400 font-medium';
-  }
+function formatClockTime(date: Date): string {
+  return date.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
 }
 
 export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxViewProps) {
-  const [mode, setMode] = useState<ScannerMode>('snippet');
+  const [mode, setMode] = useState<ScannerViewMode>('snippet');
   const [selectedFixtureId, setSelectedFixtureId] = useState<string>(SAMPLE_FIXTURES[0].id);
   const [filename, setFilename] = useState<string>(SAMPLE_FIXTURES[0].filename);
   const [code, setCode] = useState<string>(SAMPLE_FIXTURES[0].code);
   const [copiedReport, setCopiedReport] = useState(false);
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('All');
 
-  // Multi-file / Folder scan state
+  // Local folder upload + Live Folder Watch state
   const [uploadedFiles, setUploadedFiles] = useState<UploadedSourceFile[]>([]);
   const [skippedCount, setSkippedCount] = useState(0);
   const [isScanningFiles, setIsScanningFiles] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
-  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('All');
 
+  const [watchHandle, setWatchHandle] = useState<DirectoryHandleLike | null>(null);
+  const [isWatching, setIsWatching] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [lastChangedFiles, setLastChangedFiles] = useState<number>(0);
+  const [watchNotice, setWatchNotice] = useState<string | null>(null);
+
+  const watchSignatureRef = useRef<Map<string, number>>(new Map());
+  const watchPollingRef = useRef(false);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const filesInputRef = useRef<HTMLInputElement>(null);
+
+  // Live public GitHub Repo Scanner state
+  const [githubInput, setGithubInput] = useState('');
+  const [githubLoading, setGithubLoading] = useState(false);
+  const [githubProgress, setGithubProgress] = useState<GitHubFetchProgress | null>(null);
+  const [githubError, setGithubError] = useState<string | null>(null);
+  const [githubResult, setGithubResult] = useState<GitHubFetchResult | null>(null);
+  const githubAbortRef = useRef<AbortController | null>(null);
+
+  const liveWatchAvailable = useMemo(() => supportsLiveFolderWatch(), []);
+
+  useEffect(() => {
+    return () => {
+      githubAbortRef.current?.abort();
+    };
+  }, []);
+
+  const syncWatchedFolder = useCallback(
+    async (handle: DirectoryHandleLike, forceUpdate: boolean) => {
+      if (watchPollingRef.current) return;
+      watchPollingRef.current = true;
+      try {
+        const result = await readDirectoryTree(handle);
+        const changed = diffSignatures(watchSignatureRef.current, result.signature);
+        if (forceUpdate || changed > 0) {
+          watchSignatureRef.current = result.signature;
+          setUploadedFiles(result.files);
+          setSkippedCount(result.skipped);
+          setLastSyncedAt(formatClockTime(new Date()));
+          setLastChangedFiles(forceUpdate ? 0 : changed);
+        }
+      } catch (_err) {
+        setIsWatching(false);
+        setWatchNotice(
+          'Lost read permission to the connected folder. Click "Connect Live Folder" to re-authorize.',
+        );
+      } finally {
+        watchPollingRef.current = false;
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!watchHandle || !isWatching) return;
+    const intervalId = window.setInterval(() => {
+      void syncWatchedFolder(watchHandle, false);
+    }, 2000);
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [watchHandle, isWatching, syncWatchedFolder]);
 
   const snippetFindings: ScanFinding[] = useMemo(
     () => scanCodeSnippet(filename, code),
@@ -60,7 +139,16 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
     return scanProjectFiles(uploadedFiles, skippedCount);
   }, [uploadedFiles, skippedCount]);
 
-  const activeFindings = mode === 'snippet' ? snippetFindings : (multiFileReport?.findings ?? []);
+  const githubReport: MultiFileScanReport | null = useMemo(() => {
+    if (!githubResult || githubResult.files.length === 0) return null;
+    return scanProjectFiles(githubResult.files, githubResult.repo.skippedFiles);
+  }, [githubResult]);
+
+  const activeMultiReport =
+    mode === 'folder' ? multiFileReport : mode === 'github' ? githubReport : null;
+
+  const activeFindings =
+    mode === 'snippet' ? snippetFindings : (activeMultiReport?.findings ?? []);
 
   const filteredFindings = useMemo(() => {
     if (severityFilter === 'All') return activeFindings;
@@ -83,21 +171,71 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
     setSeverityFilter('All');
   };
 
+  const handleDisconnectWatch = () => {
+    setWatchHandle(null);
+    setIsWatching(false);
+    setLastSyncedAt(null);
+    setLastChangedFiles(0);
+    watchSignatureRef.current = new Map();
+  };
+
   const handleClear = () => {
     if (mode === 'snippet') {
       setSelectedFixtureId('');
       setFilename('src/example.ts');
       setCode('');
-    } else {
+    } else if (mode === 'folder') {
+      handleDisconnectWatch();
       setUploadedFiles([]);
       setSkippedCount(0);
+      setWatchNotice(null);
+    } else {
+      githubAbortRef.current?.abort();
+      setGithubLoading(false);
+      setGithubProgress(null);
+      setGithubError(null);
+      setGithubResult(null);
     }
     setSeverityFilter('All');
+  };
+
+  const handleConnectLiveFolder = async () => {
+    setWatchNotice(null);
+    try {
+      const handle = await pickLocalDirectoryHandle();
+      setIsScanningFiles(true);
+      setMode('folder');
+      setSeverityFilter('All');
+      setWatchHandle(handle);
+      setIsWatching(true);
+      watchSignatureRef.current = new Map();
+      await syncWatchedFolder(handle, true);
+    } catch (err) {
+      const errorName = err instanceof Error ? err.name : '';
+      if (errorName === 'AbortError') {
+        return;
+      }
+      if (errorName === 'SecurityError') {
+        setWatchNotice(
+          'Live Folder Watch is blocked inside cross-origin preview frames. Open the app in its own tab to watch live, use "Select Folder" below, or run `python3 scripts/scan_slop.py . --watch`.',
+        );
+      } else {
+        setWatchNotice(
+          err instanceof Error
+            ? err.message
+            : 'Could not open local folder picker. Use "Select Folder" below instead.',
+        );
+      }
+    } finally {
+      setIsScanningFiles(false);
+    }
   };
 
   const ingestFileList = async (fileList: FileList | File[]) => {
     const rawFiles = Array.from(fileList);
     if (rawFiles.length === 0) return;
+    handleDisconnectWatch();
+    setWatchNotice(null);
     setIsScanningFiles(true);
     setMode('folder');
     setSeverityFilter('All');
@@ -114,13 +252,12 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
       }
       try {
         const text = await file.text();
-        // Skip binary-looking buffers containing null bytes
         if (text.includes('\u0000')) {
           skipped += 1;
           continue;
         }
         accepted.push({ path: relPath, content: text, bytes: file.size });
-      } catch {
+      } catch (_err) {
         skipped += 1;
       }
     }
@@ -145,9 +282,67 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
     }
   };
 
+  const handleScanGitHub = async (overrideTarget?: string) => {
+    const target = (overrideTarget ?? githubInput).trim();
+    if (!target) return;
+
+    githubAbortRef.current?.abort();
+    const controller = new AbortController();
+    githubAbortRef.current = controller;
+
+    setMode('github');
+    setSeverityFilter('All');
+    setGithubError(null);
+    setGithubLoading(true);
+    setGithubProgress({
+      stage: 'metadata',
+      completed: 0,
+      total: 1,
+      message: `Connecting to GitHub for ${target}...`,
+    });
+
+    try {
+      const result = await fetchPublicGitHubRepo(target, {
+        signal: controller.signal,
+        onProgress: setGithubProgress,
+      });
+      if (!controller.signal.aborted) {
+        setGithubResult(result);
+      }
+    } catch (err) {
+      if (controller.signal.aborted) {
+        return;
+      }
+      setGithubError(
+        err instanceof Error ? err.message : 'Failed to fetch repository from GitHub.',
+      );
+    } finally {
+      if (githubAbortRef.current === controller) {
+        setGithubLoading(false);
+        setGithubProgress(null);
+      }
+    }
+  };
+
+  const handleCancelGitHub = () => {
+    githubAbortRef.current?.abort();
+    setGithubLoading(false);
+    setGithubProgress(null);
+  };
+
   const buildMarkdownReport = (): string => {
-    if (mode === 'folder' && multiFileReport) {
-      return formatMultiFileMarkdownReport(multiFileReport);
+    if (mode !== 'snippet' && activeMultiReport) {
+      const base = formatMultiFileMarkdownReport(activeMultiReport);
+      if (mode === 'github' && githubResult) {
+        const repoMeta = [
+          `> **GitHub Repository:** ${githubResult.repo.fullName} (branch \`${githubResult.repo.branch}\`)`,
+          `> **About Description:** ${githubResult.repo.description || 'Missing'}`,
+          `> **Topics:** ${githubResult.repo.topics.length > 0 ? githubResult.repo.topics.join(', ') : 'None configured'}`,
+          '',
+        ].join('\n');
+        return `${repoMeta}${base}`;
+      }
+      return base;
     }
     const lines = [
       `## Pre-Scan Leads for \`${filename}\``,
@@ -169,8 +364,8 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
       await navigator.clipboard.writeText(buildMarkdownReport());
       setCopiedReport(true);
       setTimeout(() => setCopiedReport(false), 1800);
-    } catch {
-      // Ignore clipboard error
+    } catch (_err) {
+      // Clipboard API unavailable in restricted contexts
     }
   };
 
@@ -183,29 +378,35 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
       return;
     }
     const payload =
-      mode === 'folder' && multiFileReport
-        ? multiFileReport
-        : { filename, counts, findings: snippetFindings };
+      mode === 'github' && githubReport
+        ? { repository: githubResult?.repo, report: githubReport }
+        : mode === 'folder' && multiFileReport
+          ? multiFileReport
+          : { filename, counts, findings: snippetFindings };
     triggerDownload(
       new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
       'slop-audit-report.json',
     );
   };
 
+  const isEmptyInput =
+    (mode === 'snippet' && !code.trim()) ||
+    (mode === 'folder' && uploadedFiles.length === 0) ||
+    (mode === 'github' && !githubResult);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <h2 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-            Deterministic Security, SEO &amp; Slop Scanner
+            Real-Time Security, SEO &amp; Slop Scanner
           </h2>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
-            Run the exact rules from{' '}
+            Run deterministic rules from{' '}
             <code className="font-mono text-xs text-slate-800 dark:text-slate-200">
               scripts/scan_slop.py
             </code>{' '}
-            locally in your browser—either against a single code snippet or an entire uploaded
-            project folder with zero data leaving your device.
+            against a snippet, a live-watched local project folder, or any public GitHub repository.
           </p>
         </div>
 
@@ -213,7 +414,7 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
           <button
             type="button"
             onClick={handleCopyMarkdown}
-            disabled={activeFindings.length === 0}
+            disabled={activeFindings.length === 0 && !activeMultiReport}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
           >
             {copiedReport ? (
@@ -232,7 +433,7 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
           <button
             type="button"
             onClick={() => handleDownloadReport('md')}
-            disabled={activeFindings.length === 0 && !multiFileReport}
+            disabled={activeFindings.length === 0 && !activeMultiReport}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -242,7 +443,7 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
           <button
             type="button"
             onClick={() => handleDownloadReport('json')}
-            disabled={activeFindings.length === 0 && !multiFileReport}
+            disabled={activeFindings.length === 0 && !activeMultiReport}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -263,42 +464,35 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
       {/* Mode switcher + Sample fixtures */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div
-          className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-md self-start"
+          className="inline-flex flex-wrap items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-md self-start"
           role="tablist"
           aria-label="Scanner input mode"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'snippet'}
-            onClick={() => {
-              setMode('snippet');
-              setSeverityFilter('All');
-            }}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100 ${
-              mode === 'snippet'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-            }`}
-          >
-            Single Snippet
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'folder'}
-            onClick={() => {
-              setMode('folder');
-              setSeverityFilter('All');
-            }}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100 ${
-              mode === 'folder'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-            }`}
-          >
-            Project Folder / Multi-File
-          </button>
+          {(
+            [
+              { id: 'snippet', label: 'Single Snippet' },
+              { id: 'folder', label: 'Local Folder / Watch' },
+              { id: 'github', label: 'GitHub Repo URL' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={mode === tab.id}
+              onClick={() => {
+                setMode(tab.id);
+                setSeverityFilter('All');
+              }}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100 ${
+                mode === tab.id
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
 
         {mode === 'snippet' && (
@@ -321,35 +515,35 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
         )}
       </div>
 
-      {/* Multi-file auto-detected Domain & Brand Profile banner */}
-      {mode === 'folder' && multiFileReport && (
+      {/* Auto-detected Domain & Brand Profile banner */}
+      {mode !== 'snippet' && activeMultiReport && (
         <section className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-lg p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-              <span>{multiFileReport.scannedFiles} files scanned</span>
+              <span>{activeMultiReport.scannedFiles} files scanned</span>
               <span aria-hidden="true">·</span>
-              <span>{multiFileReport.totalLines.toLocaleString()} lines</span>
-              {multiFileReport.skippedFiles > 0 && (
+              <span>{activeMultiReport.totalLines.toLocaleString()} lines</span>
+              {activeMultiReport.skippedFiles > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span>{multiFileReport.skippedFiles} skipped (deps/binaries)</span>
+                  <span>{activeMultiReport.skippedFiles} skipped</span>
                 </>
               )}
             </div>
             <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {multiFileReport.domainDetection.blueprint
-                ? `Detected Industry: ${multiFileReport.domainDetection.blueprint.name}`
+              {activeMultiReport.domainDetection.blueprint
+                ? `Detected Industry: ${activeMultiReport.domainDetection.blueprint.name}`
                 : 'Industry Domain: Undetermined (include README.md for auto-detection)'}
             </div>
-            {multiFileReport.domainDetection.matchedKeywords.length > 0 && (
+            {activeMultiReport.domainDetection.matchedKeywords.length > 0 && (
               <div className="text-xs text-slate-600 dark:text-slate-400">
-                Matched cues: {multiFileReport.domainDetection.matchedKeywords.join(', ')}
+                Matched cues: {activeMultiReport.domainDetection.matchedKeywords.join(', ')}
               </div>
             )}
-            {multiFileReport.brandColors.length > 0 && (
+            {activeMultiReport.brandColors.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
                 <span className="text-slate-500 dark:text-slate-400">Extracted CSS brand colors:</span>
-                {multiFileReport.brandColors.map((hex) => (
+                {activeMultiReport.brandColors.map((hex) => (
                   <span
                     key={hex}
                     className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-700 dark:text-slate-300"
@@ -366,10 +560,10 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
             )}
           </div>
 
-          {multiFileReport.domainDetection.blueprint && (
+          {activeMultiReport.domainDetection.blueprint && (
             <button
               type="button"
-              onClick={() => onApplyDetectedDomain(multiFileReport.domainDetection.blueprint!.id)}
+              onClick={() => onApplyDetectedDomain(activeMultiReport.domainDetection.blueprint!.id)}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white dark:text-slate-950 bg-slate-900 dark:bg-slate-100 rounded-md hover:bg-slate-800 dark:hover:bg-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
             >
               <span>Open Matched Blueprint</span>
@@ -379,9 +573,8 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
         </section>
       )}
 
-      {/* Main Split: Input (Snippet or Folder Dropzone) + Findings */}
+      {/* Main Split: Input + Findings */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Left input column */}
         <div className="xl:col-span-5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-lg overflow-hidden">
           {mode === 'snippet' ? (
             <>
@@ -425,220 +618,59 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
                 </div>
               </div>
             </>
+          ) : mode === 'github' ? (
+            <GitHubRepoInputPanel
+              repoInput={githubInput}
+              onRepoInputChange={setGithubInput}
+              onScanSubmit={handleScanGitHub}
+              onCancel={handleCancelGitHub}
+              isLoading={githubLoading}
+              progress={githubProgress}
+              error={githubError}
+              result={githubResult}
+            />
           ) : (
-            <div className="p-5 space-y-4">
-              <input
-                ref={folderInputRef}
-                type="file"
-                multiple
-                webkitdirectory=""
-                onChange={handleFileChange}
-                className="hidden"
-                aria-label="Select a local project folder to scan"
-              />
-              <input
-                ref={filesInputRef}
-                type="file"
-                multiple
-                onChange={handleFileChange}
-                className="hidden"
-                aria-label="Select multiple source files to scan"
-              />
-
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setIsDragging(true);
-                }}
-                onDragLeave={() => setIsDragging(false)}
-                onDrop={handleDrop}
-                className={`p-6 rounded-lg border border-dashed text-center transition-colors ${
-                  isDragging
-                    ? 'border-slate-900 dark:border-slate-100 bg-slate-100/70 dark:bg-slate-800/60'
-                    : 'border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-950/40'
-                }`}
-              >
-                <FolderUp
-                  className="w-7 h-7 mx-auto text-slate-400 dark:text-slate-500"
-                  aria-hidden="true"
-                />
-                <p className="mt-2.5 text-sm font-medium text-slate-900 dark:text-slate-100">
-                  {isScanningFiles ? 'Scanning local files...' : 'Drop project files or choose a folder'}
-                </p>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-xs mx-auto">
-                  100% local in-browser scan. Automatically skips <code className="font-mono">node_modules</code>,{' '}
-                  <code className="font-mono">.git</code>, build artifacts, and binaries.
-                </p>
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => folderInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white dark:text-slate-950 bg-slate-900 dark:bg-slate-100 rounded-md hover:bg-slate-800 dark:hover:bg-white transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
-                  >
-                    <FolderUp className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Select Folder</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => filesInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
-                  >
-                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Select Files</span>
-                  </button>
-                </div>
-              </div>
-
-              {uploadedFiles.length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Loaded Source Files ({uploadedFiles.length})
-                  </div>
-                  <ul className="max-h-64 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-md text-xs font-mono">
-                    {uploadedFiles.slice(0, 80).map((f) => (
-                      <li
-                        key={f.path}
-                        className="px-3 py-1.5 flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300"
-                      >
-                        <span className="truncate">{f.path}</span>
-                        <span className="text-slate-400 tabular-nums shrink-0">
-                          {f.content.split('\n').length}L
-                        </span>
-                      </li>
-                    ))}
-                    {uploadedFiles.length > 80 && (
-                      <li className="px-3 py-1.5 text-slate-500 dark:text-slate-400">
-                        + {uploadedFiles.length - 80} more files scanned
-                      </li>
-                    )}
-                  </ul>
-                </div>
-              )}
-            </div>
+            <LocalFolderWatchPanel
+              folderInputRef={folderInputRef}
+              filesInputRef={filesInputRef}
+              isDragging={isDragging}
+              isScanningFiles={isScanningFiles}
+              liveWatchAvailable={liveWatchAvailable}
+              watchHandle={watchHandle}
+              isWatching={isWatching}
+              lastSyncedAt={lastSyncedAt}
+              lastChangedFiles={lastChangedFiles}
+              watchNotice={watchNotice}
+              uploadedFiles={uploadedFiles}
+              onDragStateChange={setIsDragging}
+              onDrop={handleDrop}
+              onFileChange={handleFileChange}
+              onConnectLiveFolder={handleConnectLiveFolder}
+              onToggleWatch={() => setIsWatching((prev) => !prev)}
+              onManualRescan={() => {
+                if (watchHandle) void syncWatchedFolder(watchHandle, true);
+              }}
+              onDisconnectWatch={handleDisconnectWatch}
+            />
           )}
         </div>
 
-        {/* Right findings column */}
-        <div className="xl:col-span-7 border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-lg overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-              {filteredFindings.length}{' '}
-              {filteredFindings.length === 1 ? 'Lead Shown' : 'Leads Shown'}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1 text-xs font-mono tabular-nums">
-              {(
-                [
-                  { id: 'All', label: `All (${activeFindings.length})` },
-                  { id: 'Critical', label: `Critical (${counts.Critical})` },
-                  { id: 'High', label: `High (${counts.High})` },
-                  { id: 'Medium', label: `Medium (${counts.Medium})` },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setSeverityFilter(tab.id)}
-                  className={`px-2 py-1 rounded transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100 ${
-                    severityFilter === tab.id
-                      ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 font-medium'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {(mode === 'snippet' && !code.trim()) || (mode === 'folder' && uploadedFiles.length === 0) ? (
-            <div className="p-10 text-center">
-              <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                {mode === 'snippet'
-                  ? 'Paste code or pick a sample fixture.'
-                  : 'Select a project folder or drop source files on the left.'}
-              </p>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                Checks secrets, SQL/command injection, wildcard CORS, unsafe HTML/token storage,
-                stale AI models, missing timeouts/token caps, Performance/SEO gaps, and
-                accessibility regressions.
-              </p>
-              {mode === 'snippet' ? (
-                <button
-                  type="button"
-                  onClick={() => handleLoadFixture(SAMPLE_FIXTURES[0].id)}
-                  className="mt-4 px-4 py-2 text-xs font-medium text-white dark:text-slate-950 bg-slate-900 dark:bg-slate-100 rounded-md hover:bg-slate-800 dark:hover:bg-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
-                >
-                  Load Insecure API Sample
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => folderInputRef.current?.click()}
-                  className="mt-4 px-4 py-2 text-xs font-medium text-white dark:text-slate-950 bg-slate-900 dark:bg-slate-100 rounded-md hover:bg-slate-800 dark:hover:bg-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
-                >
-                  Choose Local Project Folder
-                </button>
-              )}
-            </div>
-          ) : filteredFindings.length === 0 ? (
-            <div className="p-10 text-center">
-              <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
-                {activeFindings.length === 0
-                  ? 'No deterministic leads triggered.'
-                  : `No ${severityFilter} findings matched.`}
-              </p>
-              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-                {activeFindings.length === 0
-                  ? 'Proceed to manual architectural review using the Security, Performance & SEO, AI Slop, and 21st-Century UI/UX checklists.'
-                  : 'Switch severity filter back to All to inspect other leads.'}
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-200 dark:divide-slate-800">
-              {filteredFindings.map((finding) => (
-                <div
-                  key={finding.id}
-                  className="p-4 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className={severityStyle(finding.severity)}>{finding.severity}</span>
-                      <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className="text-slate-600 dark:text-slate-400">{finding.category}</span>
-                      <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
-                        ·
-                      </span>
-                      <code className="font-mono text-slate-700 dark:text-slate-300">
-                        {finding.ruleId}
-                      </code>
-                    </div>
-                    <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                      {mode === 'folder' && finding.file ? `${finding.file}:${finding.line}` : `Line ${finding.line}`}
-                    </span>
-                  </div>
-
-                  <p className="mt-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
-                    {finding.message}
-                  </p>
-
-                  <pre className="mt-2 px-3 py-2 bg-slate-100 dark:bg-slate-950 text-slate-800 dark:text-slate-200 rounded text-xs font-mono overflow-x-auto border border-slate-200/70 dark:border-slate-800">
-                    {finding.snippet}
-                  </pre>
-
-                  <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
-                    <span className="font-medium text-slate-800 dark:text-slate-200">
-                      Fix direction:{' '}
-                    </span>
-                    {finding.remediation}
-                  </p>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <ScanFindingsPanel
+          mode={mode}
+          isEmptyInput={isEmptyInput}
+          isGitHubLoading={githubLoading}
+          activeFindings={activeFindings}
+          filteredFindings={filteredFindings}
+          counts={counts}
+          severityFilter={severityFilter}
+          onChangeSeverityFilter={setSeverityFilter}
+          onLoadSampleSnippet={() => handleLoadFixture(SAMPLE_FIXTURES[0].id)}
+          onTriggerFolderPicker={() => folderInputRef.current?.click()}
+          onScanSampleGitHub={() => {
+            setGithubInput('pmndrs/zustand');
+            void handleScanGitHub('pmndrs/zustand');
+          }}
+        />
       </div>
     </div>
   );

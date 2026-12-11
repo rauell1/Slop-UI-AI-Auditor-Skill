@@ -128,7 +128,7 @@ export const SKILL_FILES: SkillFile[] = [
     role: 'Script',
     language: 'python',
     summary:
-      'Zero-dependency Python 3.8+ CLI that detects stack, README industry domain, CSS brand colors, lockfile audits, security/slop/SEO leads, and supports --fail-on & .slopignore for CI.',
+      'Zero-dependency Python 3.8+ CLI that detects stack, README industry domain, CSS brand colors, lockfile audits, security/slop/SEO leads, and supports --watch, --fail-on & .slopignore.',
     content: scanScriptRaw,
     lines: lineCount(scanScriptRaw),
     bytes: byteLength(scanScriptRaw),

@@ -85,7 +85,9 @@ python3 <skill-dir>/scripts/scan_slop.py <repo-root> --format markdown
 
 For CI Pull Request gates, pass `--fail-on high` (or `critical`) and optional
 `--exclude <glob>` flags (`.slopignore` at repo root is loaded automatically).
-Treat pre-scan hits as **leads**—verify surrounding code before editing.
+Pass `--watch --interval 2` for continuous local re-scans with live deltas as
+you edit. Treat pre-scan hits as **leads**—verify surrounding code before
+editing.
 
 ---
 

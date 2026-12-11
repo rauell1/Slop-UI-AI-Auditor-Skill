@@ -11,6 +11,7 @@ Usage:
         [--format markdown|json]
         [--fail-on none|critical|high|medium|low]
         [--exclude <glob>]...
+        [--watch] [--interval 2.0]
         [--max-findings 250]
 """
 
@@ -22,6 +23,7 @@ import json
 import os
 import re
 import sys
+import time
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -941,6 +943,107 @@ def exceeds_fail_threshold(by_severity: Dict[str, int], fail_on: str) -> bool:
     return False
 
 
+def snapshot_mtimes(root: Path, ignore_patterns: List[str]) -> Dict[str, int]:
+    """Capture a lightweight {rel_path: mtime_ns} snapshot across non-ignored files."""
+    snapshot: Dict[str, int] = {}
+    for path in iter_repo_files(root, ignore_patterns):
+        try:
+            snapshot[path.relative_to(root).as_posix()] = path.stat().st_mtime_ns
+        except OSError:
+            continue
+    return snapshot
+
+
+def finding_key(item: Dict[str, object]) -> tuple[str, str, int]:
+    return (str(item.get("file", "")), str(item.get("rule_id", "")), int(item.get("line", 0)))
+
+
+def run_watch_loop(
+    root: Path,
+    *,
+    output_format: str,
+    max_findings: int,
+    ignore_patterns: List[str],
+    interval: float,
+) -> int:
+    poll_interval = max(0.5, interval)
+    prev_snapshot = snapshot_mtimes(root, ignore_patterns)
+    prev_report = scan_repository(root, max_findings=max_findings, ignore_patterns=ignore_patterns)
+    prev_keys = {finding_key(item) for item in prev_report["findings"]}
+
+    now_label = time.strftime("%H:%M:%S")
+    if output_format == "json":
+        print(json.dumps({"event": "initial", "timestamp": now_label, "report": prev_report}), flush=True)
+    else:
+        print(f"[{now_label}] Watching {root} (interval {poll_interval:.1f}s). Press Ctrl+C to stop.\n", flush=True)
+        print(format_markdown(prev_report), flush=True)
+
+    try:
+        while True:
+            time.sleep(poll_interval)
+            current_snapshot = snapshot_mtimes(root, ignore_patterns)
+            if current_snapshot == prev_snapshot:
+                continue
+
+            changed = sorted(
+                path
+                for path, mtime in current_snapshot.items()
+                if prev_snapshot.get(path) != mtime
+            )
+            removed = sorted(path for path in prev_snapshot if path not in current_snapshot)
+            prev_snapshot = current_snapshot
+
+            report = scan_repository(root, max_findings=max_findings, ignore_patterns=ignore_patterns)
+            current_keys = {finding_key(item) for item in report["findings"]}
+            added_count = len(current_keys - prev_keys)
+            resolved_count = len(prev_keys - current_keys)
+            prev_keys = current_keys
+
+            ts = time.strftime("%H:%M:%S")
+            sev = report["summary"]["by_severity"]
+            if output_format == "json":
+                print(
+                    json.dumps(
+                        {
+                            "event": "change",
+                            "timestamp": ts,
+                            "changed_files": changed,
+                            "removed_files": removed,
+                            "delta": {"new": added_count, "resolved": resolved_count},
+                            "report": report,
+                        }
+                    ),
+                    flush=True,
+                )
+            else:
+                touched = changed + [f"{p} (deleted)" for p in removed]
+                preview = ", ".join(touched[:5])
+                if len(touched) > 5:
+                    preview += f" (+{len(touched) - 5} more)"
+                print(
+                    f"\n[{ts}] Change detected: {preview}\n"
+                    f"Delta: +{added_count} new, -{resolved_count} resolved | "
+                    f"Total: {report['summary']['total_findings']} "
+                    f"(Critical: {sev['Critical']}, High: {sev['High']}, Medium: {sev['Medium']}, Low: {sev['Low']})",
+                    flush=True,
+                )
+                if report["findings"]:
+                    for item in report["findings"][:20]:
+                        print(
+                            f"  - [{item['severity']}] {item['file']}:{item['line']} "
+                            f"({item['rule_id']}): {item['message']}",
+                            flush=True,
+                        )
+                    if len(report["findings"]) > 20:
+                        print(f"  ... and {len(report['findings']) - 20} more leads", flush=True)
+                else:
+                    print("  Clean: 0 deterministic leads.", flush=True)
+    except KeyboardInterrupt:
+        if output_format != "json":
+            print("\nStopped watch mode.", flush=True)
+        return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Deterministic security, API vulnerability, AI-slop, performance/SEO, and UI/UX pre-scanner."
@@ -970,6 +1073,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=250,
         help="Maximum number of leads to emit (default: 250)",
     )
+    parser.add_argument(
+        "--watch",
+        action="store_true",
+        help="Continuously poll repository files and print live delta summaries on save",
+    )
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=2.0,
+        help="Polling interval in seconds when --watch is active (default: 2.0, min: 0.5)",
+    )
     args = parser.parse_args(argv)
 
     root = Path(args.repo_root).resolve()
@@ -978,7 +1092,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
 
     ignore_patterns = load_ignore_patterns(root, args.exclude)
-    report = scan_repository(root, max_findings=max(1, args.max_findings), ignore_patterns=ignore_patterns)
+    max_findings = max(1, args.max_findings)
+
+    if args.watch:
+        return run_watch_loop(
+            root,
+            output_format=args.format,
+            max_findings=max_findings,
+            ignore_patterns=ignore_patterns,
+            interval=args.interval,
+        )
+
+    report = scan_repository(root, max_findings=max_findings, ignore_patterns=ignore_patterns)
     if args.format == "json":
         print(json.dumps(report, indent=2))
     else:
