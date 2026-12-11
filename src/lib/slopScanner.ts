@@ -9,7 +9,7 @@ import {
   extractBrandColorsFromText,
   type DomainDetectionResult,
 } from './domainBlueprints';
-import { analyzeRequestTaint, blankNonCode } from './requestTaint';
+import { analyzeRequestTaintFull, blankNonCode } from './requestTaint';
 
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low';
 
@@ -141,7 +141,7 @@ const LINE_RULES: RuleDefinition[] = [
     remediation: 'Use parameterized queries or prepared statements (`$1`, `?`, or typed ORM query builders) exclusively.',
     pattern: new RegExp(
       String.raw`(?:\.(?:query|execute|raw)\s*\(\s*\x60[^\x60]*\$\{` +
-        String.raw`|(["'])\s*${SQL_STATEMENT}(?:(?!\1).)*\1\s*\+` +
+        String.raw`|(["'])\s*${SQL_STATEMENT}(?:(?!\1).)*\1\s*\+(?!\s*["'\x60])` +
         String.raw`|\x60[^\x60]*\b${SQL_STATEMENT}[^\x60]*\$\{` +
         String.raw`|\bf(["'])(?:(?!\2).)*\b${SQL_STATEMENT}(?:(?!\2).)*\{` +
         String.raw`|(["'])\s*${SQL_STATEMENT}(?:(?!\3).)*\3\s*(?:%|\.format\s*\())`,
@@ -166,7 +166,7 @@ const LINE_RULES: RuleDefinition[] = [
     message: 'Filesystem path built from request input (path traversal)',
     remediation: 'Resolve the path, confirm it stays inside an allowed base directory, and reject `..` segments and absolute paths.',
     pattern:
-      /\b(?:sendFile|download|readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|open|send_file|FileResponse|path\.join|path\.resolve|os\.path\.join)\s*\((?![^\n]*\broot\s*:)[^\n]*\b(?:req|request)\.(?:query|params|body|args|form|values|files)\b/,
+      /\b(?:sendFile|download|readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|open|send_file|FileResponse|path\.join|path\.resolve|os\.path\.join)\s*\((?![^\n]*\b(?:root\s*:|basename\s*\(|secure_filename\s*\())[^\n]*\b(?:req|request)\.(?:query|params|body|args|form|values|files)\b/,
     extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py'],
   },
   {
@@ -176,7 +176,7 @@ const LINE_RULES: RuleDefinition[] = [
     message: 'Outbound request URL taken directly from request input (SSRF)',
     remediation: 'Parse the URL, allow only `https:`, check the host against an allowlist, and block private/link-local IP ranges.',
     pattern:
-      /\b(?:fetch|got|needle|request|axios(?:\.(?:get|post|put|patch|delete|head|request))?|https?\.(?:get|request)|requests\.(?:get|post|put|patch|delete|head|request)|httpx\.(?:get|post|put|patch|delete|request)|urlopen)\s*\(\s*(?:`\$\{\s*)?(?:req|request)\.(?:query|params|body|args|form|values|json)\b/,
+      /\b(?:fetch|(?:got|needle|request|axios|superagent)(?:\.(?:get|post|put|patch|delete|head|request))?|https?\.(?:get|request)|requests\.(?:get|post|put|patch|delete|head|request)|httpx\.(?:get|post|put|patch|delete|request)|urlopen)\s*\(\s*(?:`\$\{\s*)?(?:req|request)\.(?:query|params|body|args|form|values|json)\b/,
     extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py'],
   },
   {
@@ -627,9 +627,16 @@ export function scanCodeSnippet(filename: string, code: string): ScanFinding[] {
   });
 
   // Request-input variable tracking; skip lines a line rule already reported.
+  const taint = analyzeRequestTaintFull(code, ext);
+  if (taint.cleared.size) {
+    // The tracker proved these lines clean (sanitizer or helper), so drop pattern-rule hits there.
+    for (let k = findings.length - 1; k >= 0; k -= 1) {
+      if (taint.cleared.has(`${findings[k].line}:${findings[k].ruleId}`)) findings.splice(k, 1);
+    }
+  }
   const already = new Set(findings.map((f) => `${f.line}:${f.ruleId}`));
   const shellLines = new Set(findings.filter((f) => f.ruleId === 'command-eval-sink').map((f) => f.line));
-  for (const hit of analyzeRequestTaint(code, ext)) {
+  for (const hit of taint.hits) {
     if (already.has(`${hit.line}:${hit.ruleId}`)) continue;
     if (hit.ruleId === 'shell-command-interpolation' && shellLines.has(hit.line)) continue;
     findings.push({
