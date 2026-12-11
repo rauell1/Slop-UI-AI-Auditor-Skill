@@ -9,6 +9,7 @@ import {
   extractBrandColorsFromText,
   type DomainDetectionResult,
 } from './domainBlueprints';
+import { analyzeRequestTaint, blankNonCode } from './requestTaint';
 
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low';
 
@@ -165,7 +166,7 @@ const LINE_RULES: RuleDefinition[] = [
     message: 'Filesystem path built from request input (path traversal)',
     remediation: 'Resolve the path, confirm it stays inside an allowed base directory, and reject `..` segments and absolute paths.',
     pattern:
-      /\b(?:sendFile|download|readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|open|send_file|FileResponse|path\.join|path\.resolve|os\.path\.join)\s*\([^\n]*\b(?:req|request)\.(?:query|params|body|args|form|values|files)\b/,
+      /\b(?:sendFile|download|readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|open|send_file|FileResponse|path\.join|path\.resolve|os\.path\.join)\s*\((?![^\n]*\broot\s*:)[^\n]*\b(?:req|request)\.(?:query|params|body|args|form|values|files)\b/,
     extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py'],
   },
   {
@@ -499,9 +500,12 @@ export function scanCodeSnippet(filename: string, code: string): ScanFinding[] {
     }
   }
 
-  if (['.ts', '.tsx', '.js', '.jsx'].includes(ext) && /\bfetch\s*\(/.test(code)) {
+  // Comments and string text are blanked first so mentions of fetch() don't count.
+  const fetchCode =
+    ['.ts', '.tsx', '.js', '.jsx'].includes(ext) && code.includes('fetch') ? blankNonCode(code, false) : '';
+  if (fetchCode && /\bfetch\s*\(/.test(fetchCode)) {
     if (!/(?:AbortController|AbortSignal|signal\s*:|timeout)/.test(code)) {
-      const firstFetchLine = lines.findIndex((ln) => /\bfetch\s*\(/.test(ln)) + 1;
+      const firstFetchLine = fetchCode.split('\n').findIndex((ln) => /\bfetch\s*\(/.test(ln)) + 1;
       findings.push({
         id: `${filename}-fetch-without-timeout-${firstFetchLine}`,
         file: filename,
@@ -621,6 +625,25 @@ export function scanCodeSnippet(filename: string, code: string): ScanFinding[] {
       }
     }
   });
+
+  // Request-input variable tracking; skip lines a line rule already reported.
+  const already = new Set(findings.map((f) => `${f.line}:${f.ruleId}`));
+  const shellLines = new Set(findings.filter((f) => f.ruleId === 'command-eval-sink').map((f) => f.line));
+  for (const hit of analyzeRequestTaint(code, ext)) {
+    if (already.has(`${hit.line}:${hit.ruleId}`)) continue;
+    if (hit.ruleId === 'shell-command-interpolation' && shellLines.has(hit.line)) continue;
+    findings.push({
+      id: `${filename}-${hit.ruleId}-${hit.line}-${findings.length}`,
+      file: filename,
+      severity: hit.severity,
+      category: hit.category,
+      ruleId: hit.ruleId,
+      line: hit.line,
+      message: hit.message,
+      remediation: hit.remediation,
+      snippet: (lines[hit.line - 1] ?? '').trim().slice(0, 120),
+    });
+  }
 
   return findings.sort((a, b) => {
     const sevDiff = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
