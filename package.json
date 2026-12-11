@@ -1,7 +1,25 @@
 {
-  "name": "react-example",
+  "name": "slop-ui-ai-auditor",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "Reusable project-agnostic multi-file Agent Skill and local interactive workbench for eliminating AI slop, hardening API/full-stack security, auditing Performance & SEO, and applying domain-adaptive 21st-century UI/UX redesigns.",
+  "keywords": [
+    "agent-skills",
+    "skill-md",
+    "ai-coding",
+    "code-audit",
+    "security-audit",
+    "api-security",
+    "ui-ux",
+    "design-systems",
+    "core-web-vitals",
+    "static-analysis",
+    "github-actions",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "cursor"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
