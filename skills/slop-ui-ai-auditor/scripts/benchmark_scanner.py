@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+"""
+Automated accuracy (Precision / Recall / F1) and throughput benchmark suite
+for `scan_slop.py` inside the `slop-ui-ai-auditor` Agent Skill.
+
+Zero third-party dependencies (Python 3.8+ standard library only).
+
+Usage:
+    python3 benchmark_scanner.py [--format markdown|json] [--scale-files 500]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import tempfile
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Dict, List, Optional
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import scan_slop  # noqa: E402
+
+
+@dataclass(frozen=True)
+class FixtureCase:
+    case_id: str
+    category: str
+    kind: str  # "must_catch" or "must_ignore"
+    filename: str
+    expected_rule: Optional[str]
+    content: str
+    description: str
+
+
+FIXTURES: List[FixtureCase] = [
+    # --- Security & API (Must Catch) ---
+    FixtureCase(
+        case_id="sec-sql-interp",
+        category="Security & API",
+        kind="must_catch",
+        filename="server/users.ts",
+        expected_rule="sql-string-interpolation",
+        content="export async function find(db: any, id: string) {\n  return db.query(`SELECT * FROM users WHERE id = '${id}'`);\n}\n",
+        description="Flags template-literal SQL string interpolation",
+    ),
+    FixtureCase(
+        case_id="sec-secret-env",
+        category="Security & API",
+        kind="must_catch",
+        filename="src/config.ts",
+        expected_rule="client-secret-env",
+        content="export const apiKey = import.meta.env.VITE_STRIPE_SECRET;\n",
+        description="Flags client-exposed secret env variable",
+    ),
+    FixtureCase(
+        case_id="sec-jwt-fallback",
+        category="Security & API",
+        kind="must_catch",
+        filename="server/auth.ts",
+        expected_rule="hardcoded-auth-secret-fallback",
+        content="const secret = process.env.JWT_SECRET || 'dev-fallback-secret';\n",
+        description="Flags weak hardcoded JWT_SECRET fallback",
+    ),
+    FixtureCase(
+        case_id="sec-wildcard-cors",
+        category="Security & API",
+        kind="must_catch",
+        filename="server/app.ts",
+        expected_rule="wildcard-cors",
+        content="app.use(cors());\n",
+        description="Flags unrestricted wildcard CORS middleware",
+    ),
+    FixtureCase(
+        case_id="sec-xss-html",
+        category="Security & API",
+        kind="must_catch",
+        filename="src/Answer.tsx",
+        expected_rule="dangerous-html",
+        content="export function Answer({ html }: { html: string }) {\n  return <div dangerouslySetInnerHTML={{ __html: html }} />;\n}\n",
+        description="Flags raw dangerouslySetInnerHTML sink",
+    ),
+    FixtureCase(
+        case_id="sec-localstorage-jwt",
+        category="Security & API",
+        kind="must_catch",
+        filename="src/session.ts",
+        expected_rule="localstorage-token",
+        content="localStorage.setItem('auth_token', token);\n",
+        description="Flags auth token stored in localStorage",
+    ),
+    # --- Python AST Deep Checks (Must Catch) ---
+    FixtureCase(
+        case_id="ast-py-subprocess-multiline",
+        category="Python AST",
+        kind="must_catch",
+        filename="jobs/runner.py",
+        expected_rule="ast-py-subprocess-shell",
+        content="import subprocess\n\ndef run(cmd: str):\n    return subprocess.run(\n        cmd,\n        shell=True,\n    )\n",
+        description="AST catches multi-line subprocess.run(..., shell=True)",
+    ),
+    FixtureCase(
+        case_id="ast-py-yaml-unsafe",
+        category="Python AST",
+        kind="must_catch",
+        filename="jobs/config.py",
+        expected_rule="ast-py-unsafe-yaml",
+        content="import yaml\n\ndef load_cfg(raw: str):\n    return yaml.load(raw)\n",
+        description="AST catches yaml.load() missing SafeLoader",
+    ),
+    FixtureCase(
+        case_id="ast-py-silent-except",
+        category="Python AST",
+        kind="must_catch",
+        filename="jobs/sync.py",
+        expected_rule="ast-py-silent-except",
+        content="def sync():\n    try:\n        return 1 / 0\n    except Exception:\n        pass\n",
+        description="AST catches multi-line silent except: pass",
+    ),
+    # --- Multi-Line JS/TS & AI Slop (Must Catch) ---
+    FixtureCase(
+        case_id="slop-multiline-catch",
+        category="AI Slop",
+        kind="must_catch",
+        filename="src/client.ts",
+        expected_rule="multiline-silent-catch",
+        content="export async function ping() {\n  try {\n    await Promise.resolve();\n  } catch (err) {\n  }\n}\n",
+        description="Structural check catches multi-line empty catch block",
+    ),
+    FixtureCase(
+        case_id="slop-multiline-noop",
+        category="AI Slop",
+        kind="must_catch",
+        filename="src/Toolbar.tsx",
+        expected_rule="multiline-noop-handler",
+        content="export function Toolbar() {\n  return <button onClick={() => {\n  }}>Save</button>;\n}\n",
+        description="Structural check catches multi-line no-op JSX handler",
+    ),
+    FixtureCase(
+        case_id="ai-missing-token-cap",
+        category="AI Integration",
+        kind="must_catch",
+        filename="server/ai.ts",
+        expected_rule="ai-missing-token-cap",
+        content="export async function ask(ai: any, prompt: string) {\n  return ai.models.generateContent({ model: 'gemini-2.5-flash', contents: prompt });\n}\n",
+        description="Flags LLM generation call without maxOutputTokens cap",
+    ),
+    FixtureCase(
+        case_id="ai-fetch-no-timeout",
+        category="AI Integration",
+        kind="must_catch",
+        filename="server/proxy.ts",
+        expected_rule="fetch-without-timeout",
+        content="export async function pull(url: string) {\n  const res = await fetch(url);\n  return res.json();\n}\n",
+        description="Flags fetch() without AbortController or timeout",
+    ),
+    # --- Performance, SEO & Accessibility (Must Catch) ---
+    FixtureCase(
+        case_id="seo-missing-meta",
+        category="Performance & SEO",
+        kind="must_catch",
+        filename="index.html",
+        expected_rule="html-missing-meta-description",
+        content='<!doctype html><html><head><meta name="viewport" content="width=device-width" /><title>App</title></head><body></body></html>\n',
+        description="Flags HTML head missing meta description",
+    ),
+    FixtureCase(
+        case_id="seo-blocking-script",
+        category="Performance & SEO",
+        kind="must_catch",
+        filename="landing.html",
+        expected_rule="render-blocking-script",
+        content='<!doctype html><html><head><meta name="viewport" content="width=device-width" /><meta name="description" content="Ok" /><script src="/vendor.js"></script></head></html>\n',
+        description="Flags external script without defer/async/module",
+    ),
+    FixtureCase(
+        case_id="a11y-outline-none",
+        category="UI/UX & A11y",
+        kind="must_catch",
+        filename="src/Input.tsx",
+        expected_rule="focus-outline-removed",
+        content='export const Input = () => <input className="border outline-none px-3 py-2" />;\n',
+        description="Flags outline-none without focus-visible or focus:ring",
+    ),
+    # --- Safe Patterns (Must Ignore / Zero False Positives) ---
+    FixtureCase(
+        case_id="safe-parameterized-sql",
+        category="Security & API",
+        kind="must_ignore",
+        filename="server/safe_users.ts",
+        expected_rule=None,
+        content="export async function find(db: { query: (sql: string, args: string[]) => Promise<unknown> }, id: string) {\n  return db.query('SELECT id, email FROM users WHERE id = $1', [id]);\n}\n",
+        description="Does not flag parameterized SQL query",
+    ),
+    FixtureCase(
+        case_id="safe-python-comment-eval",
+        category="Python AST",
+        kind="must_ignore",
+        filename="jobs/docs.py",
+        expected_rule=None,
+        content="# Never use eval() or subprocess.run(..., shell=True) on untrusted input\ndef add(a: int, b: int) -> int:\n    return a + b\n",
+        description="AST & comment filter ignore eval()/shell=True inside Python comments",
+    ),
+    FixtureCase(
+        case_id="safe-python-yaml-safe",
+        category="Python AST",
+        kind="must_ignore",
+        filename="jobs/safe_cfg.py",
+        expected_rule=None,
+        content="import yaml\n\ndef load_cfg(raw: str):\n    return yaml.load(raw, Loader=yaml.SafeLoader)\n",
+        description="AST allows yaml.load() with explicit yaml.SafeLoader",
+    ),
+    FixtureCase(
+        case_id="safe-fetch-abort",
+        category="AI Integration",
+        kind="must_ignore",
+        filename="server/safe_proxy.ts",
+        expected_rule=None,
+        content="export async function pull(url: string) {\n  const controller = new AbortController();\n  const res = await fetch(url, { signal: controller.signal });\n  return res.json();\n}\n",
+        description="Does not flag fetch() guarded by AbortController signal",
+    ),
+    FixtureCase(
+        case_id="safe-ai-capped",
+        category="AI Integration",
+        kind="must_ignore",
+        filename="server/safe_ai.ts",
+        expected_rule=None,
+        content="export async function ask(ai: { models: { generateContent: (o: unknown) => Promise<unknown> } }, prompt: string) {\n  return ai.models.generateContent({ model: 'gemini-2.5-flash', contents: prompt, config: { maxOutputTokens: 512 } });\n}\n",
+        description="Does not flag AI call with explicit maxOutputTokens",
+    ),
+    FixtureCase(
+        case_id="safe-focus-ring",
+        category="UI/UX & A11y",
+        kind="must_ignore",
+        filename="src/SafeButton.tsx",
+        expected_rule=None,
+        content='export const SafeButton = ({ onClick }: { onClick: () => void }) => (\n  <button type="button" onClick={onClick} className="focus-visible:outline-none focus-visible:ring-2">Save</button>\n);\n',
+        description="Does not flag focus-visible:outline-none paired with focus-visible:ring-2",
+    ),
+    FixtureCase(
+        case_id="safe-html-seo",
+        category="Performance & SEO",
+        kind="must_ignore",
+        filename="safe.html",
+        expected_rule=None,
+        content='<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="description" content="Clinic portal" /><script type="module" src="/src/main.tsx"></script></head><body><img src="/logo.png" alt="Clinic logo" /></body></html>\n',
+        description="Does not flag compliant HTML with viewport, description, module script, and alt",
+    ),
+    FixtureCase(
+        case_id="safe-catch-logged",
+        category="AI Slop",
+        kind="must_ignore",
+        filename="src/safe_client.ts",
+        expected_rule=None,
+        content="export async function ping() {\n  try {\n    await Promise.resolve();\n  } catch (err) {\n    console.error('Ping failed', err);\n  }\n}\n",
+        description="Does not flag catch block that logs/handles error",
+    ),
+]
+
+
+def run_accuracy_suite() -> Dict[str, object]:
+    tp = fp = tn = fn = 0
+    results: List[Dict[str, object]] = []
+
+    for case in FIXTURES:
+        with tempfile.TemporaryDirectory(prefix="slop-bench-case-") as tmpdir:
+            root = Path(tmpdir)
+            target = root / case.filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(case.content, encoding="utf-8")
+
+            report = scan_slop.scan_repository(root)
+            matched_rules = sorted({str(item["rule_id"]) for item in report["findings"]})
+
+            if case.kind == "must_catch":
+                passed = case.expected_rule in matched_rules
+                if passed:
+                    tp += 1
+                else:
+                    fn += 1
+            else:
+                passed = len(matched_rules) == 0
+                if passed:
+                    tn += 1
+                else:
+                    fp += 1
+
+            results.append(
+                {
+                    "case_id": case.case_id,
+                    "category": case.category,
+                    "kind": case.kind,
+                    "expected_rule": case.expected_rule,
+                    "matched_rules": matched_rules,
+                    "passed": passed,
+                    "description": case.description,
+                }
+            )
+
+    precision = tp / (tp + fp) if (tp + fp) else 1.0
+    recall = tp / (tp + fn) if (tp + fn) else 1.0
+    f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) else 0.0
+
+    # Domain & Brand color detection accuracy check
+    domain_passed = False
+    with tempfile.TemporaryDirectory(prefix="slop-bench-domain-") as tmpdir:
+        root = Path(tmpdir)
+        (root / "README.md").write_text(
+            "# Mercy General Hospital\nPatient appointment booking, cardiology triage, and clinician portal.\n",
+            encoding="utf-8",
+        )
+        (root / "src").mkdir()
+        (root / "src" / "theme.css").write_text(
+            ":root { --brand-primary: #0F766E; --brand-accent: #0284C7; }\n",
+            encoding="utf-8",
+        )
+        dom_report = scan_slop.scan_repository(root)
+        dom_id = dom_report["metadata"]["domain_profile"]["domain_id"]
+        colors = dom_report["metadata"]["detected_brand_colors"]
+        domain_passed = dom_id == "healthcare-hospitals" and "#0F766E" in colors
+
+    return {
+        "total_cases": len(FIXTURES),
+        "passed_cases": sum(1 for r in results if r["passed"]),
+        "tp": tp,
+        "fp": fp,
+        "tn": tn,
+        "fn": fn,
+        "precision": round(precision * 100, 2),
+        "recall": round(recall * 100, 2),
+        "f1": round(f1 * 100, 2),
+        "domain_brand_detection_passed": domain_passed,
+        "cases": results,
+    }
+
+
+def run_throughput_benchmark(num_files: int) -> Dict[str, object]:
+    total_bytes = 0
+    with tempfile.TemporaryDirectory(prefix="slop-bench-scale-") as tmpdir:
+        root = Path(tmpdir)
+        (root / "README.md").write_text(
+            "# Acme SaaS Analytics\nB2B marketing campaign workspace and pricing tiers.\n",
+            encoding="utf-8",
+        )
+        src_dir = root / "src"
+        src_dir.mkdir()
+
+        for i in range(num_files):
+            if i % 5 == 0:
+                p = src_dir / f"worker_{i}.py"
+                body = (
+                    f"def process_batch_{i}(items: list[int]) -> int:\n"
+                    f"    total = 0\n"
+                    f"    for item in items:\n"
+                    f"        total += item\n"
+                    f"    return total\n"
+                )
+            elif i % 5 == 1:
+                p = src_dir / f"Card_{i}.tsx"
+                body = (
+                    f"export function Card{i}({{ title }}: {{ title: string }}) {{\n"
+                    f"  return <section className=\"p-4 border\"><h2>{{title}}</h2></section>;\n"
+                    f"}}\n"
+                )
+            else:
+                p = src_dir / f"module_{i}.ts"
+                body = (
+                    f"export function computeMetric{i}(value: number): number {{\n"
+                    f"  return Math.round(value * 100) / 100;\n"
+                    f"}}\n"
+                )
+            p.write_text(body, encoding="utf-8")
+            total_bytes += len(body.encode("utf-8"))
+
+        t0 = time.perf_counter()
+        report = scan_slop.scan_repository(root)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    files_scanned = int(report["summary"]["files_scanned"])
+    files_per_sec = round(files_scanned / (elapsed_ms / 1000.0), 1) if elapsed_ms > 0 else 0.0
+    kb_per_sec = round((total_bytes / 1024.0) / (elapsed_ms / 1000.0), 1) if elapsed_ms > 0 else 0.0
+
+    return {
+        "files_scanned": files_scanned,
+        "total_kb": round(total_bytes / 1024.0, 1),
+        "elapsed_ms": round(elapsed_ms, 1),
+        "files_per_sec": files_per_sec,
+        "kb_per_sec": kb_per_sec,
+        "false_positives_on_clean_tree": int(report["summary"]["total_findings"]),
+    }
+
+
+def format_markdown(accuracy: Dict[str, object], throughput: Dict[str, object]) -> str:
+    lines = [
+        "# slop-ui-ai-auditor Benchmark Report",
+        "",
+        "## 1. Rule Accuracy (True Positives vs. False Positives)",
+        f"- **Fixtures Passed:** {accuracy['passed_cases']} / {accuracy['total_cases']}",
+        f"- **Precision:** {accuracy['precision']}% (TP: {accuracy['tp']}, FP: {accuracy['fp']})",
+        f"- **Recall:** {accuracy['recall']}% (FN: {accuracy['fn']}, TN: {accuracy['tn']})",
+        f"- **F1 Score:** {accuracy['f1']}%",
+        f"- **README Domain & Brand Detection:** {'PASS' if accuracy['domain_brand_detection_passed'] else 'FAIL'}",
+        "",
+        "## 2. Scale Throughput Benchmark",
+        f"- **Synthetic Repo Size:** {throughput['files_scanned']} files ({throughput['total_kb']} KB)",
+        f"- **Scan Latency:** {throughput['elapsed_ms']} ms",
+        f"- **Throughput:** {throughput['files_per_sec']} files/sec ({throughput['kb_per_sec']} KB/sec)",
+        f"- **Clean-Tree Noise (FP):** {throughput['false_positives_on_clean_tree']} findings",
+        "",
+        "## 3. Fixture Details",
+        "| Case | Kind | Expected | Matched | Result |",
+        "| :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for case in accuracy["cases"]:
+        expected = f"`{case['expected_rule']}`" if case["expected_rule"] else "None"
+        matched = ", ".join(f"`{r}`" for r in case["matched_rules"]) or "None"
+        status = "PASS" if case["passed"] else "FAIL"
+        lines.append(
+            f"| `{case['case_id']}` | {case['kind']} | {expected} | {matched} | **{status}** |"
+        )
+    return "\n".join(lines)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Run precision/recall rule tests and throughput benchmarks for scan_slop.py."
+    )
+    parser.add_argument(
+        "--format",
+        choices=("markdown", "json"),
+        default="markdown",
+        help="Output format (default: markdown)",
+    )
+    parser.add_argument(
+        "--scale-files",
+        type=int,
+        default=500,
+        help="Number of synthetic files to generate for throughput benchmark (default: 500)",
+    )
+    args = parser.parse_args(argv)
+
+    accuracy = run_accuracy_suite()
+    throughput = run_throughput_benchmark(max(20, args.scale_files))
+    payload = {"accuracy": accuracy, "throughput": throughput}
+
+    if args.format == "json":
+        print(json.dumps(payload, indent=2))
+    else:
+        print(format_markdown(accuracy, throughput))
+
+    all_clean = (
+        accuracy["passed_cases"] == accuracy["total_cases"]
+        and accuracy["domain_brand_detection_passed"]
+        and throughput["false_positives_on_clean_tree"] == 0
+    )
+    return 0 if all_clean else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

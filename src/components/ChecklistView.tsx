@@ -22,8 +22,8 @@ export function ChecklistView() {
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(checkedIds));
-    } catch {
-      // Ignore storage quota restrictions
+    } catch (err) {
+      console.warn('Unable to persist checklist progress:', err);
     }
   }, [checkedIds]);
 
@@ -70,8 +70,8 @@ export function ChecklistView() {
       await navigator.clipboard.writeText(lines.join('\n'));
       setCopiedReport(true);
       setTimeout(() => setCopiedReport(false), 1800);
-    } catch {
-      // Ignore clipboard error
+    } catch (err) {
+      console.warn('Unable to copy checklist report:', err);
     }
   };
 

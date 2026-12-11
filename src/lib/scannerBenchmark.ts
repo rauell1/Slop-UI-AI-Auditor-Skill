@@ -1,0 +1,336 @@
+/**
+ * Client-side rule accuracy (Precision / Recall / F1) and synthetic scale
+ * throughput benchmark runner for the browser scanner engine.
+ */
+
+import {
+  scanCodeSnippet,
+  scanProjectFiles,
+  type UploadedSourceFile,
+} from './slopScanner';
+
+export type BenchmarkFixtureKind = 'must_catch' | 'must_ignore';
+
+export interface BenchmarkFixture {
+  id: string;
+  category: string;
+  kind: BenchmarkFixtureKind;
+  filename: string;
+  expectedRule: string | null;
+  description: string;
+  content: string;
+}
+
+export interface BenchmarkCaseResult {
+  id: string;
+  category: string;
+  kind: BenchmarkFixtureKind;
+  filename: string;
+  expectedRule: string | null;
+  matchedRules: string[];
+  passed: boolean;
+  description: string;
+}
+
+export interface BenchmarkSummary {
+  totalCases: number;
+  passedCases: number;
+  tp: number;
+  fp: number;
+  tn: number;
+  fn: number;
+  precision: number;
+  recall: number;
+  f1: number;
+  domainBrandPassed: boolean;
+  scaleFiles: number;
+  scaleElapsedMs: number;
+  filesPerSec: number;
+  cleanTreeFalsePositives: number;
+  cases: BenchmarkCaseResult[];
+}
+
+export const BENCHMARK_FIXTURES: BenchmarkFixture[] = [
+  {
+    id: 'sec-sql-interp',
+    category: 'Security & API',
+    kind: 'must_catch',
+    filename: 'server/users.ts',
+    expectedRule: 'sql-string-interpolation',
+    description: 'Catches template-literal SQL string interpolation',
+    content: "export const q = (db: { query: (s: string) => void }, id: string) => db.query(`SELECT * FROM users WHERE id = '${id}'`);\n",
+  },
+  {
+    id: 'sec-client-secret',
+    category: 'Security & API',
+    kind: 'must_catch',
+    filename: 'src/env.ts',
+    expectedRule: 'client-secret-env',
+    description: 'Catches secret exposed with VITE_ public prefix',
+    content: 'export const k = import.meta.env.VITE_STRIPE_SECRET;\n',
+  },
+  {
+    id: 'sec-jwt-fallback',
+    category: 'Security & API',
+    kind: 'must_catch',
+    filename: 'server/auth.ts',
+    expectedRule: 'hardcoded-auth-secret-fallback',
+    description: 'Catches hardcoded JWT_SECRET fallback literal',
+    content: "const secret = process.env.JWT_SECRET || 'dev-fallback-secret';\n",
+  },
+  {
+    id: 'sec-wildcard-cors',
+    category: 'Security & API',
+    kind: 'must_catch',
+    filename: 'server/app.ts',
+    expectedRule: 'wildcard-cors',
+    description: 'Catches unrestricted cors() wildcard policy',
+    content: 'app.use(cors());\n',
+  },
+  {
+    id: 'sec-xss-html',
+    category: 'Security & API',
+    kind: 'must_catch',
+    filename: 'src/Answer.tsx',
+    expectedRule: 'dangerous-html',
+    description: 'Catches raw dangerouslySetInnerHTML sink',
+    content: 'export const A = ({ h }: { h: string }) => <div dangerouslySetInnerHTML={{ __html: h }} />;\n',
+  },
+  {
+    id: 'sec-storage-token',
+    category: 'Security & API',
+    kind: 'must_catch',
+    filename: 'src/session.ts',
+    expectedRule: 'localstorage-token',
+    description: 'Catches auth token stored in localStorage',
+    content: "localStorage.setItem('auth_token', token);\n",
+  },
+  {
+    id: 'slop-multiline-catch',
+    category: 'AI Slop',
+    kind: 'must_catch',
+    filename: 'src/client.ts',
+    expectedRule: 'multiline-silent-catch',
+    description: 'Catches multi-line empty catch block',
+    content: 'export async function run() {\n  try {\n    await Promise.resolve();\n  } catch (err) {\n  }\n}\n',
+  },
+  {
+    id: 'slop-multiline-noop',
+    category: 'AI Slop',
+    kind: 'must_catch',
+    filename: 'src/Toolbar.tsx',
+    expectedRule: 'multiline-noop-handler',
+    description: 'Catches multi-line no-op JSX click handler',
+    content: 'export const Bar = () => <button onClick={() => {\n}}>Save</button>;\n',
+  },
+  {
+    id: 'ai-token-cap',
+    category: 'AI Integration',
+    kind: 'must_catch',
+    filename: 'server/ai.ts',
+    expectedRule: 'ai-missing-token-cap',
+    description: 'Catches LLM generation call missing maxOutputTokens',
+    content: "export const ask = (ai: { models: { generateContent: (o: unknown) => void } }) => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: 'hi' });\n",
+  },
+  {
+    id: 'ai-fetch-timeout',
+    category: 'AI Integration',
+    kind: 'must_catch',
+    filename: 'server/proxy.ts',
+    expectedRule: 'fetch-without-timeout',
+    description: 'Catches fetch() call missing AbortController/timeout',
+    content: 'export const pull = (url: string) => fetch(url);\n',
+  },
+  {
+    id: 'seo-meta-desc',
+    category: 'Performance & SEO',
+    kind: 'must_catch',
+    filename: 'index.html',
+    expectedRule: 'html-missing-meta-description',
+    description: 'Catches HTML head missing meta description',
+    content: '<!doctype html><html><head><meta name="viewport" content="width=device-width" /><title>App</title></head><body></body></html>\n',
+  },
+  {
+    id: 'a11y-outline-none',
+    category: 'UI/UX & A11y',
+    kind: 'must_catch',
+    filename: 'src/Input.tsx',
+    expectedRule: 'focus-outline-removed',
+    description: 'Catches outline-none without focus-visible or focus:ring',
+    content: 'export const Input = () => <input className="border outline-none px-3 py-2" />;\n',
+  },
+  // --- Safe Negative Fixtures (Must Ignore / Zero False Positives) ---
+  {
+    id: 'safe-sql-params',
+    category: 'Security & API',
+    kind: 'must_ignore',
+    filename: 'server/safe_users.ts',
+    expectedRule: null,
+    description: 'Ignores parameterized SQL query',
+    content: "export const q = (db: { query: (s: string, a: string[]) => void }, id: string) => db.query('SELECT id FROM users WHERE id = $1', [id]);\n",
+  },
+  {
+    id: 'safe-comment-sink',
+    category: 'Security & API',
+    kind: 'must_ignore',
+    filename: 'server/notes.ts',
+    expectedRule: null,
+    description: 'Ignores eval()/cors() mentioned inside code comments',
+    content: '// Never use eval() or cors() wildcard on authenticated routes\nexport const ok = true;\n',
+  },
+  {
+    id: 'safe-fetch-abort',
+    category: 'AI Integration',
+    kind: 'must_ignore',
+    filename: 'server/safe_proxy.ts',
+    expectedRule: null,
+    description: 'Ignores fetch() guarded with AbortController signal',
+    content: 'export const pull = (url: string) => { const c = new AbortController(); return fetch(url, { signal: c.signal }); };\n',
+  },
+  {
+    id: 'safe-ai-capped',
+    category: 'AI Integration',
+    kind: 'must_ignore',
+    filename: 'server/safe_ai.ts',
+    expectedRule: null,
+    description: 'Ignores AI generation call with explicit maxOutputTokens',
+    content: "export const ask = (ai: { models: { generateContent: (o: unknown) => void } }) => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: 'hi', config: { maxOutputTokens: 512 } });\n",
+  },
+  {
+    id: 'safe-focus-ring',
+    category: 'UI/UX & A11y',
+    kind: 'must_ignore',
+    filename: 'src/SafeButton.tsx',
+    expectedRule: null,
+    description: 'Ignores focus-visible:outline-none paired with focus-visible:ring-2',
+    content: 'export const Btn = ({ onClick }: { onClick: () => void }) => <button type="button" onClick={onClick} className="focus-visible:outline-none focus-visible:ring-2">Save</button>;\n',
+  },
+  {
+    id: 'safe-html-seo',
+    category: 'Performance & SEO',
+    kind: 'must_ignore',
+    filename: 'safe.html',
+    expectedRule: null,
+    description: 'Ignores compliant HTML with viewport, description, module script, and alt',
+    content: '<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="description" content="Clinic portal" /><script type="module" src="/src/main.tsx"></script></head><body><img src="/logo.png" alt="Logo" /></body></html>\n',
+  },
+  {
+    id: 'safe-catch-handled',
+    category: 'AI Slop',
+    kind: 'must_ignore',
+    filename: 'src/safe_client.ts',
+    expectedRule: null,
+    description: 'Ignores catch block that logs or handles error',
+    content: "export async function run() {\n  try {\n    await Promise.resolve();\n  } catch (err) {\n    console.error('Failed', err);\n  }\n}\n",
+  },
+  {
+    id: 'safe-python-comment',
+    category: 'Security & API',
+    kind: 'must_ignore',
+    filename: 'jobs/clean.py',
+    expectedRule: null,
+    description: 'Ignores shell=True mentioned inside a Python comment',
+    content: '# Avoid subprocess.run(..., shell=True) on untrusted input\ndef add(a: int, b: int) -> int:\n    return a + b\n',
+  },
+];
+
+export function runClientBenchmark(scaleFiles = 500): BenchmarkSummary {
+  let tp = 0;
+  let fp = 0;
+  let tn = 0;
+  let fn = 0;
+
+  const cases: BenchmarkCaseResult[] = BENCHMARK_FIXTURES.map((fixture) => {
+    const findings = scanCodeSnippet(fixture.filename, fixture.content);
+    const matchedRules = Array.from(new Set(findings.map((f) => f.ruleId))).sort();
+
+    let passed = false;
+    if (fixture.kind === 'must_catch') {
+      passed = fixture.expectedRule !== null && matchedRules.includes(fixture.expectedRule);
+      if (passed) tp += 1;
+      else fn += 1;
+    } else {
+      passed = matchedRules.length === 0;
+      if (passed) tn += 1;
+      else fp += 1;
+    }
+
+    return {
+      id: fixture.id,
+      category: fixture.category,
+      kind: fixture.kind,
+      filename: fixture.filename,
+      expectedRule: fixture.expectedRule,
+      matchedRules,
+      passed,
+      description: fixture.description,
+    };
+  });
+
+  const precision = tp + fp > 0 ? Math.round((tp / (tp + fp)) * 10000) / 100 : 100;
+  const recall = tp + fn > 0 ? Math.round((tp / (tp + fn)) * 10000) / 100 : 100;
+  const f1 =
+    precision + recall > 0
+      ? Math.round(((2 * precision * recall) / (precision + recall)) * 100) / 100
+      : 0;
+
+  // Domain & CSS Brand Color auto-detection test
+  const domainCheck = scanProjectFiles([
+    {
+      path: 'README.md',
+      content: '# Mercy General Hospital\nPatient appointment booking, cardiology triage, and clinician portal.\n',
+      bytes: 96,
+    },
+    {
+      path: 'src/theme.css',
+      content: ':root { --brand-primary: #0F766E; --brand-accent: #0284C7; }\n',
+      bytes: 66,
+    },
+  ]);
+  const domainBrandPassed =
+    domainCheck.domainDetection.blueprint?.id === 'healthcare-hospitals' &&
+    domainCheck.brandColors.includes('#0F766E');
+
+  // Synthetic scale throughput test
+  const syntheticFiles: UploadedSourceFile[] = [
+    {
+      path: 'README.md',
+      content: '# Acme SaaS Analytics\nB2B marketing campaign workspace and pricing tiers.\n',
+      bytes: 76,
+    },
+  ];
+  for (let i = 0; i < scaleFiles; i += 1) {
+    const content =
+      i % 2 === 0
+        ? `export function computeMetric${i}(v: number): number {\n  return Math.round(v * 100) / 100;\n}\n`
+        : `export function Panel${i}({ title }: { title: string }) {\n  return <section className="p-4 border"><h2>{title}</h2></section>;\n}\n`;
+    syntheticFiles.push({
+      path: i % 2 === 0 ? `src/metric_${i}.ts` : `src/Panel_${i}.tsx`,
+      content,
+      bytes: content.length,
+    });
+  }
+
+  const t0 = performance.now();
+  const scaleReport = scanProjectFiles(syntheticFiles);
+  const scaleElapsedMs = Math.max(0.1, Math.round((performance.now() - t0) * 10) / 10);
+  const filesPerSec = Math.round((scaleReport.scannedFiles / (scaleElapsedMs / 1000)) * 10) / 10;
+
+  return {
+    totalCases: cases.length,
+    passedCases: cases.filter((c) => c.passed).length,
+    tp,
+    fp,
+    tn,
+    fn,
+    precision,
+    recall,
+    f1,
+    domainBrandPassed,
+    scaleFiles: scaleReport.scannedFiles,
+    scaleElapsedMs,
+    filesPerSec,
+    cleanTreeFalsePositives: scaleReport.findings.length,
+    cases,
+  };
+}

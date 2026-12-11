@@ -122,8 +122,8 @@ jobs:
       await navigator.clipboard.writeText(value);
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(null), 1800);
-    } catch {
-      // Ignore clipboard restriction
+    } catch (err) {
+      console.warn('Clipboard copy unavailable:', err);
     }
   };
 

@@ -51,8 +51,8 @@ export function DomainBlueprintsView({
       const text = await file.text();
       setUploadedName(file.name);
       setReadmeDraft(text);
-    } catch {
-      // Ignore file read errors
+    } catch (err) {
+      console.warn('Unable to read uploaded README file:', err);
     } finally {
       event.target.value = '';
     }

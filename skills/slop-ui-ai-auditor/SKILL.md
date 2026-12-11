@@ -85,9 +85,10 @@ python3 <skill-dir>/scripts/scan_slop.py <repo-root> --format markdown
 
 For CI Pull Request gates, pass `--fail-on high` (or `critical`) and optional
 `--exclude <glob>` flags (`.slopignore` at repo root is loaded automatically).
-Pass `--watch --interval 2` for continuous local re-scans with live deltas as
-you edit. Treat pre-scan hits as **leads**—verify surrounding code before
-editing.
+The scanner runs Python stdlib AST checks, comment-stripped multi-line JS/TS
+checks, and detects deeper tools (`eslint`, `semgrep`, `ruff`, `playwright`,
+`lighthouse`) on PATH. Pass `--watch --interval 2` for live local deltas as you
+edit. Treat pre-scan hits as **leads**—verify surrounding code before editing.
 
 ---
 
@@ -183,10 +184,11 @@ Whenever frontend or mobile UI exists, read `references/ui-ux-audit.md`,
 ### 5.3 Mandatory Post-Edit Verification
 Re-run every real check discovered in Phase 1 in order:
 1. Typecheck (`tsc --noEmit`, `mypy`, `pyright`, `cargo check`)
-2. Lint (`eslint`, `ruff`, `clippy`)
+2. Lint & deep static checks (`eslint`, `ruff`, `semgrep`, `clippy`)
 3. Dependency security audit (`bun audit`, `npm audit`, `pip-audit`, `cargo audit`)
-4. Unit / integration tests
+4. Unit / integration tests (and `scripts/benchmark_scanner.py` when modifying skill rules)
 5. Production build
+6. Optional live runtime verification on running web apps (`node <skill-dir>/scripts/verify_runtime.mjs <url>`) for HTTP security headers, HTML SEO/alt/viewport, TTFB, and (when Playwright is installed) `360px`/`768px`/`1440px` horizontal overflow & console error checks.
 
 ### 5.4 Final Report Format
 Deliver a concise, plain-language report with four sections:

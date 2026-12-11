@@ -322,7 +322,16 @@ export function shouldScanUploadedPath(path: string, sizeBytes: number): boolean
   const segments = normalized.split('/');
   if (segments.some((seg) => IGNORED_PATH_SEGMENTS.has(seg))) return false;
   const basename = segments[segments.length - 1] ?? '';
-  if (['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'scan_slop.py'].includes(basename)) {
+  if (
+    [
+      'package-lock.json',
+      'pnpm-lock.yaml',
+      'yarn.lock',
+      'scan_slop.py',
+      'benchmark_scanner.py',
+      'verify_runtime.mjs',
+    ].includes(basename)
+  ) {
     return false;
   }
   if (basename === '.env' || (basename.startsWith('.env.') && !basename.endsWith('.example'))) {
@@ -474,13 +483,68 @@ export function scanCodeSnippet(filename: string, code: string): ScanFinding[] {
     });
   }
 
+  // Comment-stripped multi-line structural checks for JS/TS files
+  if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'].includes(ext)) {
+    const strippedComments = code.replace(
+      /\/\*[\s\S]*?\*\/|(?<![:\\])\/\/[^\n]*/g,
+      (match) => match.replace(/[^\n]/g, ' '),
+    );
+    const multilineCatchRe = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\n\s*\}/g;
+    for (const match of strippedComments.matchAll(multilineCatchRe)) {
+      const idx = match.index ?? 0;
+      const lineNo = strippedComments.slice(0, idx).split('\n').length;
+      findings.push({
+        id: `${filename}-multiline-silent-catch-${lineNo}-${findings.length}`,
+        file: filename,
+        severity: 'High',
+        category: 'AI Slop',
+        ruleId: 'multiline-silent-catch',
+        line: lineNo,
+        message: 'Multi-line empty `catch` block silently swallows failures',
+        remediation: 'Log structured diagnostics, surface user-facing recovery, or rethrow the error.',
+        snippet: (lines[lineNo - 1] ?? 'catch { }').trim().slice(0, 120),
+      });
+    }
+    const multilineNoopRe = /\bon[A-Z][A-Za-z]+\s*=\s*\{\s*\([^)]*\)\s*=>\s*\{\s*\n\s*\}\s*\}/g;
+    for (const match of strippedComments.matchAll(multilineNoopRe)) {
+      const idx = match.index ?? 0;
+      const lineNo = strippedComments.slice(0, idx).split('\n').length;
+      findings.push({
+        id: `${filename}-multiline-noop-handler-${lineNo}-${findings.length}`,
+        file: filename,
+        severity: 'Medium',
+        category: 'AI Slop',
+        ruleId: 'multiline-noop-handler',
+        line: lineNo,
+        message: 'Multi-line no-op JSX event handler detected',
+        remediation: 'Wire real application behavior or remove the non-functional control.',
+        snippet: (lines[lineNo - 1] ?? 'onClick={() => {}}').trim().slice(0, 120),
+      });
+    }
+  }
+
   lines.forEach((rawLine, index) => {
     const lineNumber = index + 1;
     const trimmed = rawLine.trim();
     if (!trimmed) return;
 
+    const isCommentLine =
+      (ext === '.py' && trimmed.startsWith('#')) ||
+      (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.go', '.rs', '.java', '.kt', '.swift'].includes(
+        ext,
+      ) &&
+        (trimmed.startsWith('//') || trimmed.startsWith('*')));
+
     for (const rule of LINE_RULES) {
       if (rule.extensions && ext && !rule.extensions.includes(ext)) {
+        continue;
+      }
+      if (
+        isCommentLine &&
+        rule.ruleId !== 'todo-stub' &&
+        rule.ruleId !== 'type-escape-hatch' &&
+        rule.ruleId !== 'secret-literal'
+      ) {
         continue;
       }
       if (rule.pattern.test(rawLine)) {

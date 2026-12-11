@@ -18,10 +18,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
 import fnmatch
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from collections import Counter
@@ -623,13 +625,179 @@ def detect_project_metadata(root: Path) -> Dict[str, object]:
     if (root / "pubspec.yaml").exists():
         stacks.append("Flutter / Dart")
 
+    available_deep_tools: List[str] = []
+    for tool_name in ("eslint", "semgrep", "ruff", "playwright", "lighthouse"):
+        if shutil.which(tool_name):
+            available_deep_tools.append(tool_name)
+
     return {
         "root": str(root.resolve()),
         "rule_files": rules_found,
         "package_managers": sorted(set(package_managers)),
         "detected_stacks": sorted(set(stacks)),
         "verify_commands": verify_commands,
+        "available_deep_tools": sorted(set(available_deep_tools)),
     }
+
+
+def _strip_js_comments(source: str) -> str:
+    """Replace JS/TS comments with spaces while preserving line numbers."""
+    def _blank_match(match: re.Match[str]) -> str:
+        text = match.group(0)
+        return "".join("\n" if ch == "\n" else " " for ch in text)
+
+    return re.sub(r"/\*[\s\S]*?\*/|(?<![:\\])//[^\n]*", _blank_match, source)
+
+
+def analyze_python_ast(rel: str, content: str, lines: List[str]) -> List[Finding]:
+    """Run stdlib AST checks on Python modules (ignores comments and string literals)."""
+    hits: List[Finding] = []
+    try:
+        tree = ast.parse(content, filename=rel)
+    except SyntaxError:
+        return hits
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler):
+            is_empty_body = all(
+                isinstance(stmt, ast.Pass)
+                or (
+                    isinstance(stmt, ast.Expr)
+                    and isinstance(stmt.value, ast.Constant)
+                    and stmt.value.value is Ellipsis
+                )
+                for stmt in node.body
+            )
+            if is_empty_body:
+                line_no = getattr(node, "lineno", 1)
+                snippet = lines[line_no - 1].strip()[:120] if 1 <= line_no <= len(lines) else "except:"
+                hits.append(
+                    Finding(
+                        severity="High",
+                        category="AI Slop",
+                        rule_id="ast-py-silent-except",
+                        file=rel,
+                        line=line_no,
+                        message="Python AST: silent except block (`pass` / `...`) swallows errors; log or re-raise explicitly",
+                        snippet=snippet,
+                    )
+                )
+        elif isinstance(node, ast.Call):
+            line_no = getattr(node, "lineno", 1)
+            snippet = lines[line_no - 1].strip()[:120] if 1 <= line_no <= len(lines) else ""
+            func = node.func
+
+            if isinstance(func, ast.Name) and func.id in {"eval", "exec"}:
+                hits.append(
+                    Finding(
+                        severity="Critical",
+                        category="Security & API",
+                        rule_id="ast-py-unsafe-eval-exec",
+                        file=rel,
+                        line=line_no,
+                        message=f"Python AST: dynamic `{func.id}()` call risks arbitrary code execution",
+                        snippet=snippet,
+                    )
+                )
+            elif isinstance(func, ast.Attribute):
+                attr = func.attr
+                owner = func.value.id if isinstance(func.value, ast.Name) else ""
+
+                if owner == "pickle" and attr in {"load", "loads"}:
+                    hits.append(
+                        Finding(
+                            severity="Critical",
+                            category="Security & API",
+                            rule_id="ast-py-unsafe-pickle",
+                            file=rel,
+                            line=line_no,
+                            message=f"Python AST: `pickle.{attr}()` on untrusted bytes allows remote code execution",
+                            snippet=snippet,
+                        )
+                    )
+                elif owner == "yaml" and attr == "load":
+                    has_safe_loader = any(
+                        kw.arg == "Loader"
+                        and isinstance(kw.value, (ast.Name, ast.Attribute))
+                        and "Safe" in (kw.value.id if isinstance(kw.value, ast.Name) else kw.value.attr)
+                        for kw in node.keywords
+                    )
+                    if not has_safe_loader:
+                        hits.append(
+                            Finding(
+                                severity="Critical",
+                                category="Security & API",
+                                rule_id="ast-py-unsafe-yaml",
+                                file=rel,
+                                line=line_no,
+                                message="Python AST: `yaml.load()` without SafeLoader; use `yaml.safe_load()` instead",
+                                snippet=snippet,
+                            )
+                        )
+                elif owner == "subprocess" and attr in {"run", "Popen", "call", "check_call", "check_output"}:
+                    shell_true = any(
+                        kw.arg == "shell"
+                        and isinstance(kw.value, ast.Constant)
+                        and kw.value.value is True
+                        for kw in node.keywords
+                    )
+                    if shell_true:
+                        hits.append(
+                            Finding(
+                                severity="Critical",
+                                category="Security & API",
+                                rule_id="ast-py-subprocess-shell",
+                                file=rel,
+                                line=line_no,
+                                message=f"Python AST: `subprocess.{attr}(..., shell=True)` risks command injection; pass argv list",
+                                snippet=snippet,
+                            )
+                        )
+    return hits
+
+
+MULTILINE_SILENT_CATCH_RE = re.compile(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*\n\s*\}")
+MULTILINE_NOOP_HANDLER_RE = re.compile(
+    r"\bon[A-Z][A-Za-z]+\s*=\s*\{\s*\([^)]*\)\s*=>\s*\{\s*\n\s*\}\s*\}"
+)
+
+
+def analyze_js_ts_multiline(rel: str, content: str, lines: List[str]) -> List[Finding]:
+    """Detect multi-line silent catches and no-op handlers after stripping comments."""
+    hits: List[Finding] = []
+    cleaned = _strip_js_comments(content)
+
+    for match in MULTILINE_SILENT_CATCH_RE.finditer(cleaned):
+        line_no = cleaned.count("\n", 0, match.start()) + 1
+        snippet = lines[line_no - 1].strip()[:120] if 1 <= line_no <= len(lines) else "catch { }"
+        hits.append(
+            Finding(
+                severity="High",
+                category="AI Slop",
+                rule_id="multiline-silent-catch",
+                file=rel,
+                line=line_no,
+                message="Multi-line empty `catch` block silently swallows failures; log, recover, or rethrow",
+                snippet=snippet,
+            )
+        )
+
+    for match in MULTILINE_NOOP_HANDLER_RE.finditer(cleaned):
+        line_no = cleaned.count("\n", 0, match.start()) + 1
+        snippet = lines[line_no - 1].strip()[:120] if 1 <= line_no <= len(lines) else "onClick={() => { }}"
+        hits.append(
+            Finding(
+                severity="Medium",
+                category="AI Slop",
+                rule_id="multiline-noop-handler",
+                file=rel,
+                line=line_no,
+                message="Multi-line no-op JSX event handler; wire real behavior or remove dead control",
+                snippet=snippet,
+            )
+        )
+
+    return hits
 
 
 def scan_repository(
@@ -653,7 +821,14 @@ def scan_repository(
         if ext:
             ext_counts[ext] += 1
 
-        if path.name in {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "scan_slop.py"}:
+        if path.name in {
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "scan_slop.py",
+            "benchmark_scanner.py",
+            "verify_runtime.mjs",
+        }:
             continue
 
         if path.name == ".env" or (
@@ -817,13 +992,37 @@ def scan_repository(
                     )
                 )
 
+        # Deep Python AST & multi-line JS/TS structural checks
+        ast_flagged_lines: set[int] = set()
+        if ext == ".py":
+            for ast_hit in analyze_python_ast(rel, content, lines):
+                if len(findings) < max_findings:
+                    findings.append(ast_hit)
+                    ast_flagged_lines.add(ast_hit.line)
+        elif ext in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}:
+            for ml_hit in analyze_js_ts_multiline(rel, content, lines):
+                if len(findings) < max_findings:
+                    findings.append(ml_hit)
+                    ast_flagged_lines.add(ml_hit.line)
+
         # Line-level pattern scan
         for line_no, raw_line in enumerate(lines, start=1):
             stripped = raw_line.strip()
             if not stripped:
                 continue
+            is_comment_line = (
+                (ext == ".py" and stripped.startswith("#"))
+                or (
+                    ext in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".swift"}
+                    and (stripped.startswith("//") or stripped.startswith("*"))
+                )
+            )
             for rule in LINE_RULES:
                 if rule.extensions and ext not in rule.extensions:
+                    continue
+                if is_comment_line and rule.rule_id not in {"todo-stub", "type-escape-hatch", "secret-literal"}:
+                    continue
+                if line_no in ast_flagged_lines and rule.rule_id in {"command-eval-sink", "empty-catch"}:
                     continue
                 if rule.pattern.search(raw_line):
                     findings.append(
@@ -890,6 +1089,7 @@ def format_markdown(report: Dict[str, object]) -> str:
         f"- **Detected Domain:** {domain_line}",
         f"- **Detected CSS Brand Colors:** {', '.join(brand_colors) or 'None detected (synthesize domain palette)'}",
         f"- **Package Manager(s):** {', '.join(meta['package_managers']) or 'None detected'}",
+        f"- **Deep Static/Runtime Tools on PATH:** {', '.join(meta.get('available_deep_tools', [])) or 'None detected'}",
         f"- **Repo Rules Found:** {', '.join(meta['rule_files']) or 'None'}",
         f"- **Files Scanned:** {summary['files_scanned']}",
     ]

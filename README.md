@@ -38,17 +38,20 @@ skills/slop-ui-ai-auditor/
 │   ├── performance-and-seo-audit.md        # Core Web Vitals (LCP/CLS/INP), assets, fonts & SEO metadata
 │   └── ai-and-slop-audit.md                # Dead/duplicate fixes, no-ops, async timeouts & schema contracts
 └── scripts/
-    └── scan_slop.py                        # Zero-dependency Python 3.8+ pre-scanner (Markdown/JSON + CI)
+    ├── scan_slop.py                        # Zero-dep Python 3.8+ AST + multi-line pre-scanner (--watch/--fail-on)
+    ├── benchmark_scanner.py                # Automated Precision/Recall/F1 rule test & throughput benchmark suite
+    └── verify_runtime.mjs                  # Zero-dep Node 18+ HTTP header, SEO, TTFB & optional Playwright verifier
 ```
 
 ---
 
 ## Interactive Workbench Features
 
-- **Skill Package Explorer:** Browse all 7 skill files in rendered Markdown preview or line-numbered raw source, copy individual files, or export the complete `slop-ui-ai-auditor.zip` bundle in one click.
+- **Skill Package Explorer:** Browse all 9 skill files in rendered Markdown preview or line-numbered raw source, copy individual files, or export the complete `slop-ui-ai-auditor.zip` bundle in one click.
 - **Domain Blueprints & README Auto-Detector:** Paste or upload a project's `README.md` to automatically detect the matching industry blueprint, extract existing CSS brand colors, inspect typography/palette/UX structures, and send presets straight to the Prompt Builder.
 - **4-Domain Interactive Audit Checklist:** Searchable, filterable checklists parsed directly from the reference playbooks (`Security & APIs`, `21st-C UI/UX`, `Performance & SEO`, `AI & Slop`) with local progress persistence and Markdown sign-off export.
 - **Real-Time Security, SEO & Slop Scanner:** Audit single snippets, connect a local project folder with **Live Folder Watch** (auto-re-scans whenever you save files in your editor), or paste any **public GitHub repository URL** to scan live metadata (including missing GitHub About/Topics checks), auto-detect industry/brand tokens, and export `.md` or `.json` reports.
+- **Benchmarks & Eval Suite:** Run live Precision, Recall, F1, and synthetic 500-file throughput benchmarks in the browser or via CLI (`benchmark_scanner.py`), and verify live web apps with `verify_runtime.mjs`.
 - **Prompt Builder & GitHub Actions CI Generator:** Generate tailored prompts for any stack/domain and copy ready-to-use GitHub Actions PR workflows (`--fail-on high|critical`) plus `.slopignore` configs.
 - **Light & Dark Theme Support:** Built-in appearance switcher with full contrast parity across every view.
 
@@ -84,6 +87,12 @@ python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --format markdown --fai
 
 # Real-time watch mode (re-scans on file save with +new / -resolved deltas)
 python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --watch --interval 2
+
+# Automated Precision / Recall / F1 rule test suite & 500-file throughput benchmark
+python3 skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py --scale-files 500
+
+# Live runtime verification (HTTP security headers, SEO, TTFB, optional Playwright overflow)
+node skills/slop-ui-ai-auditor/scripts/verify_runtime.mjs http://localhost:3000
 ```
 
 ---

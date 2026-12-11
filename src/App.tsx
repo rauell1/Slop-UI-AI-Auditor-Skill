@@ -11,6 +11,7 @@ import {
   FileCode2,
   FileText,
   FolderTree,
+  Gauge,
   Menu,
   Moon,
   ScanSearch,
@@ -18,6 +19,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import { BenchmarkView } from './components/BenchmarkView';
 import { ChecklistView } from './components/ChecklistView';
 import { DomainBlueprintsView } from './components/DomainBlueprintsView';
 import { FileExplorerView } from './components/FileExplorerView';
@@ -27,7 +29,7 @@ import { DOMAIN_BLUEPRINTS } from './lib/domainBlueprints';
 import { AUDIT_CHECKLIST_ITEMS, SKILL_FILES, SKILL_NAME } from './lib/skillBundle';
 import { createZipBlob, triggerDownload } from './lib/zip';
 
-type WorkspaceSection = 'files' | 'domains' | 'checklist' | 'scanner' | 'install';
+type WorkspaceSection = 'files' | 'domains' | 'checklist' | 'scanner' | 'benchmarks' | 'install';
 type ThemeMode = 'light' | 'dark';
 
 const THEME_STORAGE_KEY = 'slop-ui-ai-auditor:theme';
@@ -47,6 +49,7 @@ const NAV_ITEMS: Array<{
     breadcrumb: 'Security & Slop Scanner',
     icon: ScanSearch,
   },
+  { id: 'benchmarks', label: 'Benchmarks & Eval', breadcrumb: 'Benchmarks & Eval', icon: Gauge },
   { id: 'install', label: 'Install, CI & Prompts', breadcrumb: 'Install, CI & Prompts', icon: Terminal },
 ];
 
@@ -68,8 +71,8 @@ export default function App() {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // Ignore storage error
+    } catch (err) {
+      console.warn('Unable to persist theme preference:', err);
     }
   }, [theme]);
 
@@ -175,7 +178,7 @@ export default function App() {
           <ul className="space-y-0.5">
             {SKILL_FILES.map((file) => {
               const isSelected = activeSection === 'files' && selectedFileId === file.id;
-              const Icon = file.language === 'python' ? FileCode2 : FileText;
+              const Icon = file.language !== 'markdown' ? FileCode2 : FileText;
               return (
                 <li key={file.id}>
                   <button
@@ -355,6 +358,7 @@ export default function App() {
           {activeSection === 'scanner' && (
             <ScannerSandboxView onApplyDetectedDomain={handleOpenDetectedDomain} />
           )}
+          {activeSection === 'benchmarks' && <BenchmarkView />}
           {activeSection === 'install' && (
             <InstallPromptsView
               selectedDomainPreset={selectedDomainPreset}

@@ -348,21 +348,26 @@ export function FileExplorerView({ selectedFileId, onSelectFile }: FileExplorerV
   const activeFile: SkillFile =
     SKILL_FILES.find((file) => file.id === selectedFileId) ?? SKILL_FILES[0];
 
-  const effectiveMode = activeFile.language === 'python' ? 'raw' : viewMode;
+  const effectiveMode = activeFile.language !== 'markdown' ? 'raw' : viewMode;
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(activeFile.content);
       setCopiedId(activeFile.id);
       setTimeout(() => setCopiedId(null), 1800);
-    } catch {
-      // Clipboard blocked in restricted context
+    } catch (err) {
+      console.warn('Clipboard copy unavailable:', err);
     }
   };
 
   const handleDownloadFile = () => {
     const filename = activeFile.relativePath.split('/').pop() ?? 'file.txt';
-    const mime = activeFile.language === 'python' ? 'text/x-python' : 'text/markdown';
+    const mime =
+      activeFile.language === 'python'
+        ? 'text/x-python'
+        : activeFile.language === 'javascript'
+          ? 'text/javascript'
+          : 'text/markdown';
     triggerDownload(new Blob([activeFile.content], { type: mime }), filename);
   };
 
@@ -416,7 +421,7 @@ export function FileExplorerView({ selectedFileId, onSelectFile }: FileExplorerV
         <div className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-4 pt-3 flex items-center gap-1 overflow-x-auto">
           {SKILL_FILES.map((file) => {
             const isActive = file.id === activeFile.id;
-            const Icon = file.language === 'python' ? FileCode2 : FileText;
+            const Icon = file.language !== 'markdown' ? FileCode2 : FileText;
             return (
               <button
                 key={file.id}

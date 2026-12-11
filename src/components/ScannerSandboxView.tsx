@@ -364,8 +364,8 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
       await navigator.clipboard.writeText(buildMarkdownReport());
       setCopiedReport(true);
       setTimeout(() => setCopiedReport(false), 1800);
-    } catch (_err) {
-      // Clipboard API unavailable in restricted contexts
+    } catch (err) {
+      console.warn('Clipboard copy unavailable:', err);
     }
   };
 

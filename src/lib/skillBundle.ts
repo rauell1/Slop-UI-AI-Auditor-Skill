@@ -5,6 +5,8 @@ import uiUxRefRaw from '../../skills/slop-ui-ai-auditor/references/ui-ux-audit.m
 import domainBlueprintsRefRaw from '../../skills/slop-ui-ai-auditor/references/domain-design-blueprints.md?raw';
 import perfSeoRefRaw from '../../skills/slop-ui-ai-auditor/references/performance-and-seo-audit.md?raw';
 import scanScriptRaw from '../../skills/slop-ui-ai-auditor/scripts/scan_slop.py?raw';
+import benchmarkScriptRaw from '../../skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py?raw';
+import runtimeVerifierRaw from '../../skills/slop-ui-ai-auditor/scripts/verify_runtime.mjs?raw';
 
 export type SkillFileRole = 'Entrypoint' | 'Reference' | 'Script';
 export type ChecklistDomain = 'Security & APIs' | '21st-C UI/UX' | 'Performance & SEO' | 'AI & Slop';
@@ -15,7 +17,7 @@ export interface SkillFile {
   bundlePath: string;
   title: string;
   role: SkillFileRole;
-  language: 'markdown' | 'python';
+  language: 'markdown' | 'python' | 'javascript';
   summary: string;
   content: string;
   lines: number;
@@ -124,14 +126,40 @@ export const SKILL_FILES: SkillFile[] = [
     id: 'script-scan',
     relativePath: 'scripts/scan_slop.py',
     bundlePath: `${SKILL_NAME}/scripts/scan_slop.py`,
-    title: 'Deterministic Pre-Scanner (Python 3 + CI)',
+    title: 'Deterministic Pre-Scanner (Python AST + Multi-Line + CI)',
     role: 'Script',
     language: 'python',
     summary:
-      'Zero-dependency Python 3.8+ CLI that detects stack, README industry domain, CSS brand colors, lockfile audits, security/slop/SEO leads, and supports --watch, --fail-on & .slopignore.',
+      'Zero-dependency Python 3.8+ CLI with stdlib AST checks, multi-line JS/TS structural analysis, README domain & CSS brand extraction, deep tool detection, --watch, --fail-on & .slopignore.',
     content: scanScriptRaw,
     lines: lineCount(scanScriptRaw),
     bytes: byteLength(scanScriptRaw),
+  },
+  {
+    id: 'script-benchmark',
+    relativePath: 'scripts/benchmark_scanner.py',
+    bundlePath: `${SKILL_NAME}/scripts/benchmark_scanner.py`,
+    title: 'Rule Accuracy & Scale Benchmark Suite (Python 3)',
+    role: 'Script',
+    language: 'python',
+    summary:
+      'Zero-dependency evaluation harness measuring Precision, Recall, F1 across 24 must-catch/must-ignore fixtures plus synthetic 500-file throughput benchmarking.',
+    content: benchmarkScriptRaw,
+    lines: lineCount(benchmarkScriptRaw),
+    bytes: byteLength(benchmarkScriptRaw),
+  },
+  {
+    id: 'script-runtime-verify',
+    relativePath: 'scripts/verify_runtime.mjs',
+    bundlePath: `${SKILL_NAME}/scripts/verify_runtime.mjs`,
+    title: 'Live Runtime Headers, SEO & Overflow Verifier (Node 18+)',
+    role: 'Script',
+    language: 'javascript',
+    summary:
+      'Zero-dependency Node ESM probe checking live URLs for HTTP security headers, TTFB latency, HTML SEO/alt/viewport tags, and optional Playwright 360px/768px/1440px overflow checks.',
+    content: runtimeVerifierRaw,
+    lines: lineCount(runtimeVerifierRaw),
+    bytes: byteLength(runtimeVerifierRaw),
   },
 ];
 
