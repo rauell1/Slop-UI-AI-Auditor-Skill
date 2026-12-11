@@ -220,7 +220,7 @@ export function BenchmarkView() {
         <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-              CLI Python AST + Multi-Line Benchmark Harness (49 fixtures + throughput)
+              CLI Python AST + Multi-Line Benchmark Harness (62 fixtures + throughput)
             </div>
             <code className="mt-1 block text-xs font-mono text-slate-600 dark:text-slate-400 overflow-x-auto">
               {BENCHMARK_CLI}

@@ -87,9 +87,12 @@ For CI Pull Request gates, pass `--fail-on high` (or `critical`) and optional
 `--exclude <glob>` flags (`.slopignore` at repo root is loaded automatically).
 The scanner runs Python stdlib AST checks, comment-stripped multi-line JS/TS
 checks, and per-file request-input tracking: variables assigned from `req.query`,
-`req.body`, `request.args` and similar are followed through later assignments into
-outbound URLs (SSRF), file paths, shell commands, CORS headers and redirects. It
-also detects deeper tools (`eslint`, `semgrep`, `ruff`, `playwright`,
+`req.body`, `request.args` and similar are followed through later assignments,
+helper-function parameters and return values (including `this.`/`self.` method
+calls and multi-level call chains) into outbound URLs (SSRF), file paths, shell
+commands, CORS headers and redirects. Values wrapped in sanitizers such as
+`basename` or `secure_filename` are not reported. Tracking stays within one file.
+It also detects deeper tools (`eslint`, `semgrep`, `ruff`, `playwright`,
 `lighthouse`) on PATH. Pass `--watch --interval 2` for live local deltas as you
 edit. Treat pre-scan hits as **leads**—verify surrounding code before editing.
 

@@ -283,7 +283,7 @@ LINE_RULES: List[PatternRule] = [
         message="Possible SQL query string interpolation/concatenation; use parameterized queries",
         pattern=re.compile(
             r"""(?:\.(?:query|execute|raw)\s*\(\s*`[^`]*\$\{"""
-            r"""|(["'])\s*""" + SQL_STATEMENT + r"""(?:(?!\1).)*\1\s*\+"""
+            r"""|(["'])\s*""" + SQL_STATEMENT + r"""(?:(?!\1).)*\1\s*\+(?!\s*["'`])"""
             r"""|`[^`]*\b""" + SQL_STATEMENT + r"""[^`]*\$\{)""",
             re.IGNORECASE,
         ),
@@ -309,7 +309,7 @@ LINE_RULES: List[PatternRule] = [
         pattern=re.compile(
             r"""\b(?:sendFile|download|readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|"""
             r"""appendFile|appendFileSync|unlink|unlinkSync|rmSync|open|send_file|FileResponse|path\.join|path\.resolve|os\.path\.join)"""
-            r"""\s*\((?![^\n]*\broot\s*:)[^\n]*\b(?:req|request)\.(?:query|params|body|args|form|values|files)\b"""
+            r"""\s*\((?![^\n]*\b(?:root\s*:|basename\s*\(|secure_filename\s*\())[^\n]*\b(?:req|request)\.(?:query|params|body|args|form|values|files)\b"""
         ),
         extensions=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
     ),
@@ -319,7 +319,7 @@ LINE_RULES: List[PatternRule] = [
         category="Security & API",
         message="Outbound request URL taken directly from request input (SSRF); validate scheme and host against an allowlist",
         pattern=re.compile(
-            r"""\b(?:fetch|got|needle|request|axios(?:\.(?:get|post|put|patch|delete|head|request))?|https?\.(?:get|request)|"""
+            r"""\b(?:fetch|(?:got|needle|request|axios|superagent)(?:\.(?:get|post|put|patch|delete|head|request))?|https?\.(?:get|request)|"""
             r"""requests\.(?:get|post|put|patch|delete|head|request)|httpx\.(?:get|post|put|patch|delete|request)|urlopen)"""
             r"""\s*\(\s*(?:`\$\{\s*)?(?:req|request)\.(?:query|params|body|args|form|values|json)\b"""
         ),
@@ -997,7 +997,7 @@ JS_TAINT_SINKS: List[TaintSink] = [
     TaintSink(
         "ssrf-user-controlled-url", "Critical", "Security & API",
         "Outbound request URL comes from request input{via} (SSRF); validate scheme and host against an allowlist",
-        re.compile(r"(?<![\w$.])(?:fetch|got|needle|request|axios(?:\.(?:get|post|put|patch|delete|head|request))?|https?\.(?:get|request)|superagent\.(?:get|post))\s*\("),
+        re.compile(r"(?<![\w$.])(?:fetch|(?:got|needle|request|axios|superagent)(?:\.(?:get|post|put|patch|delete|head|request))?|https?\.(?:get|request))\s*\("),
     ),
     TaintSink(
         "path-traversal-user-input", "Critical", "Security & API",
@@ -1198,23 +1198,212 @@ def _extract_args(code: str, start: int, first_arg_only: bool, until_eol: bool) 
     return code[start:j]
 
 
+_NAME_RE_CACHE: Dict[str, Pattern[str]] = {}
+
+
 def _name_re(name: str) -> Pattern[str]:
-    return re.compile(r"(?<![\w$.])" + re.escape(name) + r"(?![\w$])")
+    pat = _NAME_RE_CACHE.get(name)
+    if pat is None:
+        pat = re.compile(r"(?<![\w$.])" + re.escape(name) + r"(?![\w$])")
+        _NAME_RE_CACHE[name] = pat
+    return pat
+
+
+def _split_top_level(text: str) -> List[str]:
+    """Split call or parameter text on top-level commas."""
+    parts: List[str] = []
+    depth = 0
+    cur = []
+    for ch in text:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+            continue
+        cur.append(ch)
+    if "".join(cur).strip():
+        parts.append("".join(cur))
+    return parts
+
+
+@dataclass
+class _FuncInfo:
+    """One function in the file: parameters (each a list of bound names) and body line range."""
+
+    name: str
+    params: List[List[str]]
+    param_labels: List[str]
+    start: int  # 0-based first line of the body region
+    end: int  # 0-based last line (inclusive)
+    expr_body: Optional[str] = None  # JS expression-bodied arrow: the returned expression
+
+
+@dataclass
+class _FuncSummary:
+    # param index -> [(sink, sink line 0-based, param label, inner call chain)]
+    param_sinks: Dict[int, List[Tuple["TaintSink", int, str, Tuple[str, ...]]]]
+    param_returns: Set[int]
+    returns_source: bool
+
+
+CALL_TOKEN_RE = re.compile(r"(?:(?<![\w$.])|\b(?:this|self)\.)([A-Za-z_$][\w$]*)\s*\(")
+JS_FUNC_DECL_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\("
+)
+JS_FUNC_EXPR_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=\s*(?:async\s+)?"
+    r"(?:function\b[^(]*\(|\(|([A-Za-z_$][\w$]*)\s*=>)"
+)
+JS_METHOD_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected|static|async|readonly|override)\s+)*([A-Za-z_$][\w$]*)\s*\("
+)
+JS_NOT_METHODS = {"if", "for", "while", "switch", "catch", "function", "return", "with", "else", "do", "typeof", "await", "new"}
+
+
+def _js_param_names(param: str) -> List[str]:
+    param = param.strip()
+    if not param:
+        return []
+    param = re.split(r"(?<![=!<>])=(?![=>])", param, maxsplit=1)[0].strip()  # drop default value
+    if param.startswith(("{", "[")):
+        inner = param[1:]
+        inner = inner[: inner.rfind("}" if param.startswith("{") else "]")] if ("}" in inner or "]" in inner) else inner
+        names = []
+        for part in _split_top_level(inner):
+            part = part.strip().lstrip(".").strip()
+            alias = part.split(":", 1)[1] if ":" in part else part
+            alias = re.split(r"=", alias, maxsplit=1)[0].strip()
+            if re.fullmatch(r"[A-Za-z_$][\w$]*", alias):
+                names.append(alias)
+        return names
+    param = param.lstrip(".").strip()
+    m = re.match(r"(?:(?:public|private|protected|readonly)\s+)*([A-Za-z_$][\w$]*)", param)
+    return [m.group(1)] if m else []
+
+
+def _find_js_functions(code: str, code_lines: List[str], line_starts: List[int]) -> List[_FuncInfo]:
+    funcs: List[_FuncInfo] = []
+    for idx, ln in enumerate(code_lines):
+        name = None
+        paren_at = -1
+        single_param = None
+        m = JS_FUNC_DECL_RE.match(ln)
+        if m:
+            name, paren_at = m.group(1), m.end() - 1
+        else:
+            m = JS_FUNC_EXPR_RE.match(ln)
+            if m:
+                name = m.group(1)
+                if m.group(2):
+                    single_param = m.group(2)
+                else:
+                    paren_at = m.end() - 1
+            else:
+                m = JS_METHOD_RE.match(ln)
+                if m and m.group(1) not in JS_NOT_METHODS:
+                    # a method needs `{` after its parameter list, not `;` (that would be a call)
+                    after = _extract_args(code, line_starts[idx] + m.end(), False, False)
+                    close = line_starts[idx] + m.end() + len(after)
+                    tail = code[close + 1: close + 200].lstrip()
+                    if re.match(r"(?::[^{;=]+)?\{", tail):
+                        name, paren_at = m.group(1), m.end() - 1
+        if not name:
+            continue
+        abs_paren = line_starts[idx] + paren_at if paren_at >= 0 else -1
+        if single_param is not None:
+            params_text = single_param
+            after_params = line_starts[idx] + ln.index("=>", m.start(2)) + 2
+        else:
+            params_text = _extract_args(code, abs_paren + 1, False, False)
+            after_params = abs_paren + 1 + len(params_text) + 1
+        rest = code[after_params: after_params + 400]
+        arrow = re.match(r"\s*(?::[^={]+)?=>\s*", rest)
+        body_pos = after_params + (arrow.end() if arrow else 0)
+        lead = re.match(r"\s*(?::[^{]+?)?\s*\{", code[body_pos: body_pos + 300]) if not arrow else None
+        expr_body = None
+        if arrow and not code[body_pos:].lstrip().startswith("{"):
+            expr_body = _extract_args(code, body_pos, False, False)
+            expr_body = re.split(r";|\n\s*\n", expr_body, maxsplit=1)[0]
+            end_abs = body_pos + len(expr_body)
+        else:
+            brace = code.find("{", body_pos) if (arrow or lead) else -1
+            if brace == -1:
+                continue
+            end_abs = brace + 1 + len(_extract_args(code, brace + 1, False, False))
+        end_line = code.count("\n", 0, end_abs)
+        params = [_js_param_names(p) for p in _split_top_level(params_text)]
+        labels = [p.strip().split("=")[0].split(":")[0].strip() or "?" for p in _split_top_level(params_text)]
+        funcs.append(_FuncInfo(name, params, labels, idx, end_line, expr_body))
+    return funcs
+
+
+def _find_py_functions(content: str) -> List[_FuncInfo]:
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return []
+    funcs: List[_FuncInfo] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.body:
+            continue
+        args = [a.arg for a in node.args.posonlyargs + node.args.args]
+        if args and args[0] in {"self", "cls"}:
+            args = args[1:]
+        args += [a.arg for a in node.args.kwonlyargs]
+        end = getattr(node, "end_lineno", None) or node.body[-1].lineno
+        funcs.append(_FuncInfo(node.name, [[a] for a in args], args, node.body[0].lineno - 1, end - 1))
+    return funcs
+
+
+def _strip_sanitized(expr: str) -> str:
+    """Blank sanitizer calls (and their arguments) so values they wrap don't count as tainted."""
+    if not SANITIZER_RE.search(expr):
+        return expr
+    out = list(expr)
+    for m in SANITIZER_RE.finditer(expr):
+        end = min(len(expr), m.end() + len(_extract_args(expr, m.end(), False, False)) + 1)
+        for k in range(m.start(), end):
+            if out[k] != "\n":
+                out[k] = " "
+    return "".join(out)
+
+
+def _describe_chain(chain: Tuple[str, ...]) -> str:
+    """Readable call path; long chains keep the first two and the last function."""
+    if not chain:
+        return ""
+    names = [f"`{c}()`" for c in chain]
+    if len(names) > 4:
+        names = names[:2] + [f"{len(chain) - 3} more", names[-1]]
+    return ", passed on through " + ", ".join(names)
 
 
 def analyze_request_taint(rel: str, content: str, lines: List[str], ext: str) -> List[Finding]:
+    return analyze_request_taint_full(rel, content, lines, ext)[0]
+
+
+def analyze_request_taint_full(
+    rel: str, content: str, lines: List[str], ext: str
+) -> Tuple[List[Finding], Set[Tuple[int, str]]]:
+    """Return (findings, cleared): `cleared` holds (line, rule) pairs where request input
+    reaches a sink only through a sanitizer or a helper whose summary shows it does not
+    flow out, so a plain pattern-rule hit there is a false positive."""
     python = ext == ".py"
     if not python and ext not in TAINT_JS_EXTS:
-        return []
+        return [], set()
     if not REQUEST_SOURCE_RE.search(content):
-        return []  # cheap pre-check on the raw text before tokenizing
+        return [], set()  # cheap pre-check on the raw text before tokenizing
     code = _blank_non_code(content, python)
     if not REQUEST_SOURCE_RE.search(code):
-        return []
+        return [], set()
     code_lines = code.split("\n")
     line_starts = [0]
     for ln in code_lines[:-1]:
         line_starts.append(line_starts[-1] + len(ln) + 1)
+    sinks = PY_TAINT_SINKS if python else JS_TAINT_SINKS
 
     def rhs_from(idx: int, first: str) -> str:
         """Join continuation lines while brackets stay open (max 6 lines)."""
@@ -1228,100 +1417,261 @@ def analyze_request_taint(rel: str, content: str, lines: List[str], ext: str) ->
             text += "\n" + code_lines[k]
         return text
 
-    tainted: Dict[str, int] = {}
-    sinks = PY_TAINT_SINKS if python else JS_TAINT_SINKS
-    hits: List[Finding] = []
+    funcs = (_find_py_functions(content) if python else _find_js_functions(code, code_lines, line_starts))[:2000]
+    func_by_name: Dict[str, _FuncInfo] = {}
+    for fn in funcs:
+        func_by_name.setdefault(fn.name, fn)
+    summaries: Dict[str, _FuncSummary] = {}
+    def calls_in(text: str) -> Iterable[Tuple[str, re.Match]]:
+        """Calls in `text` to functions defined in this file: (name, match ending at the open paren)."""
+        for cm in CALL_TOKEN_RE.finditer(text):
+            if cm.group(1) in func_by_name:
+                yield cm.group(1), cm
 
-    def first_tainted(expr: str) -> Optional[str]:
-        """Return "" for direct request input, a variable name for tracked input, or None."""
-        if REQUEST_SOURCE_RE.search(expr):
-            return ""
-        for name in tainted:
-            if _name_re(name).search(expr):
-                return name
-        return None
+    cleared: Set[Tuple[int, str]] = set()  # (1-based line, rule) the main pass proved clean
 
-    for idx, ln in enumerate(code_lines):
-        if python and PY_DEF_RE.match(ln):
-            tainted.clear()
-            continue
-        raw = lines[idx] if idx < len(lines) else ""
+    # Taint value: (description for messages, root). root None = real request input,
+    # root i = parameter i of the function being summarized.
+    Taint = Tuple[str, Optional[int]]
 
-        # 1) Sinks on this line, using the taint state *before* this line's assignment.
-        for sink in sinks:
-            for m in sink.pattern.finditer(raw):
-                abs_start = line_starts[idx] + m.start()
-                if abs_start >= len(code) or code[abs_start] == " ":
-                    continue  # match sits inside a comment or string literal
-                args = _extract_args(code, line_starts[idx] + m.end(), sink.first_arg_only, sink.until_eol)
-                full_call = code[abs_start: line_starts[idx] + m.end()] + args
-                if sink.require and not sink.require.search(full_call):
-                    continue
-                if sink.skip_if and sink.skip_if.search(args):
-                    continue
-                args_start = line_starts[idx] + m.end()
-                if sink.skip_if_raw and sink.skip_if_raw.search(content[args_start: args_start + len(args)]):
-                    continue
-                name = first_tainted(args)
-                if name is None:
-                    continue
-                via = f" via `{name}` (assigned from request input on line {tainted[name]})" if name else ""
-                hits.append(
-                    Finding(
-                        severity=sink.severity,
-                        category=sink.category,
-                        rule_id=sink.rule_id,
-                        file=rel,
-                        line=idx + 1,
-                        message=sink.message.format(via=via),
-                        snippet=raw.strip()[:120],
-                    )
-                )
-                break
+    def run(
+        start: int,
+        end: int,
+        initial: Dict[str, Taint],
+        in_function: bool,
+    ) -> Tuple[List[Tuple[TaintSink, int, str, Optional[int], Tuple[str, ...]]], Set[Optional[int]]]:
+        """Analyze lines [start, end]; return (hits, roots reaching a `return`).
+        A hit is (sink, line, via-text, root, call chain from this region into the sink)."""
+        tainted: Dict[str, Taint] = dict(initial)
+        hits: List[Tuple[TaintSink, int, str, Optional[int], Tuple[str, ...]]] = []
 
-        # 2) Assignments: track variables that receive request input.
-        targets: List[str] = []
-        rhs = ""
-        is_decl = False
-        if python:
-            m = PY_ASSIGN_RE.match(ln)
-            if m and not ln.rstrip().endswith(","):  # skip keyword arguments in multi-line calls
-                targets = [t.strip() for t in m.group(1).split(",")]
-                rhs = rhs_from(idx, m.group(2))
-        else:
-            m = JS_DESTRUCT_RE.match(ln)
-            if m:
-                for part in m.group(1).split(","):
-                    part = part.strip().lstrip(".").strip()
-                    if not part:
+        returned: Set[Optional[int]] = set()
+
+        def taints_in(expr: str, depth: int = 0) -> List[Tuple[str, Optional[int]]]:
+            """All (via-text, root) pairs that make `expr` carry request input."""
+            found: List[Tuple[str, Optional[int]]] = []
+            expr = _strip_sanitized(expr)
+            # Calls to summarized functions count only through what their summary says flows
+            # out (returned parameters or returned request input); then their text is blanked.
+            if depth < 3 and summaries:
+                spans: List[Tuple[int, int]] = []
+                for fname, cm in calls_in(expr):
+                    summ = summaries.get(fname)
+                    if not summ or any(a <= cm.start() < b for a, b in spans):
                         continue
-                    alias = part.split(":", 1)[1] if ":" in part else part
-                    alias = alias.split("=", 1)[0].strip()
-                    if re.fullmatch(r"[A-Za-z_$][\w$]*", alias):
-                        targets.append(alias)
-                rhs = rhs_from(idx, m.group(2))
-                is_decl = True
+                    args_text = _extract_args(expr, cm.end(), False, False)
+                    spans.append((cm.start(), min(len(expr), cm.end() + len(args_text) + 1)))
+                    if summ.returns_source:
+                        found.append((f" via the return value of `{fname}()`", None))
+                    if summ.param_returns:
+                        for i, arg in enumerate(_split_top_level(args_text)):
+                            if i in summ.param_returns:
+                                for via, root in taints_in(arg, depth + 1):
+                                    found.append((f" via `{fname}()`{via}", root))
+                if spans:
+                    chars = list(expr)
+                    for a, b in spans:
+                        for k in range(a, b):
+                            if chars[k] != "\n":
+                                chars[k] = " "
+                    expr = "".join(chars)
+            if REQUEST_SOURCE_RE.search(expr):
+                found.insert(0, ("", None))
+            for name, (desc, root) in tainted.items():
+                if _name_re(name).search(expr):
+                    found.append((f" via `{name}` ({desc})", root))
+            return found
+
+        for idx in range(start, min(end, len(code_lines) - 1) + 1):
+            ln = code_lines[idx]
+            if python and not in_function and PY_DEF_RE.match(ln):
+                tainted.clear()
+                continue
+            raw = lines[idx] if idx < len(lines) else ""
+
+            # 1) Sinks on this line, with the taint state before this line's assignment.
+            for sink in sinks:
+                for m in sink.pattern.finditer(raw):
+                    abs_start = line_starts[idx] + m.start()
+                    if abs_start >= len(code) or code[abs_start] == " ":
+                        continue  # inside a comment or string literal
+                    args_start = line_starts[idx] + m.end()
+                    args = _extract_args(code, args_start, sink.first_arg_only, sink.until_eol)
+                    if sink.require and not sink.require.search(code[abs_start:args_start] + args):
+                        continue
+                    if sink.skip_if and sink.skip_if.search(args):
+                        continue
+                    if sink.skip_if_raw and sink.skip_if_raw.search(content[args_start: args_start + len(args)]):
+                        continue
+                    found = taints_in(args)
+                    if not found:
+                        if not in_function and REQUEST_SOURCE_RE.search(args):
+                            cleared.add((idx + 1, sink.rule_id))  # neutralized by a sanitizer or helper
+                        continue
+                    for via, root in found:
+                        hits.append((sink, idx, via, root, ()))
+                    break
+
+            # 2) Calls to summarized functions whose parameters reach a sink.
+            for fname, cm in calls_in(ln):
+                summ = summaries.get(fname)
+                if summ and summ.param_sinks:
+                    if re.search(r"(?:function|def)\s*\*?\s*$", ln[: cm.start()]):
+                        continue  # the definition itself
+                    args_text = _extract_args(code, line_starts[idx] + cm.end(), False, False)
+                    after_close = line_starts[idx] + cm.end() + len(args_text) + 1
+                    if not python and re.match(r"\s*(?::[^{;=]+)?\{", code[after_close: after_close + 120]):
+                        continue  # a class method definition, not a call
+                    args = _split_top_level(args_text)
+                    fn = func_by_name[fname]
+                    bound: Dict[int, str] = {}
+                    for pos, arg in enumerate(args):
+                        kw = re.match(r"\s*([A-Za-z_]\w*)\s*=(?!=)(.*)$", arg, re.S) if python else None
+                        if kw and kw.group(1) in fn.param_labels:
+                            bound[fn.param_labels.index(kw.group(1))] = kw.group(2)
+                        else:
+                            bound.setdefault(pos, arg)
+                    for i, arg in bound.items():
+                        for sink, sink_line, label, chain in summ.param_sinks.get(i, []):
+                            through = _describe_chain(chain)
+                            for via, root in taints_in(arg):
+                                hits.append(
+                                    (
+                                        sink,
+                                        sink_line,
+                                        f" via `{fname}()` parameter `{label}`{through}"
+                                        f" (called with request input on line {idx + 1}){via}",
+                                        root,
+                                        (fname,) + chain,
+                                    )
+                                )
+
+            # 3) Returns (for function summaries).
+            if in_function:
+                rm = re.match(r"^\s*return\b(.*)$", ln)
+                if rm:
+                    for _, root in taints_in(rhs_from(idx, rm.group(1))):
+                        returned.add(root)
+
+            # 4) Assignments: track variables that receive request input.
+            targets: List[str] = []
+            rhs = ""
+            is_decl = False
+            if python:
+                m = PY_ASSIGN_RE.match(ln)
+                if m and not ln.rstrip().endswith(","):  # skip keyword arguments in multi-line calls
+                    targets = [t.strip() for t in m.group(1).split(",")]
+                    rhs = rhs_from(idx, m.group(2))
             else:
-                m = JS_DECL_RE.match(ln)
+                m = JS_DESTRUCT_RE.match(ln)
                 if m:
-                    targets = [m.group(1)]
+                    for part in m.group(1).split(","):
+                        part = part.strip().lstrip(".").strip()
+                        if not part:
+                            continue
+                        alias = part.split(":", 1)[1] if ":" in part else part
+                        alias = alias.split("=", 1)[0].strip()
+                        if re.fullmatch(r"[A-Za-z_$][\w$]*", alias):
+                            targets.append(alias)
                     rhs = rhs_from(idx, m.group(2))
                     is_decl = True
                 else:
-                    m = JS_REASSIGN_RE.match(ln)
-                    if m and m.group(1) not in {"return", "yield", "await", "typeof"}:
+                    m = JS_DECL_RE.match(ln)
+                    if m:
                         targets = [m.group(1)]
                         rhs = rhs_from(idx, m.group(2))
-        if not targets:
+                        is_decl = True
+                    else:
+                        m = JS_REASSIGN_RE.match(ln)
+                        if m and m.group(1) not in {"return", "yield", "await", "typeof"}:
+                            targets = [m.group(1)]
+                            rhs = rhs_from(idx, m.group(2))
+            if not targets:
+                continue
+            found_rhs = taints_in(rhs)
+            for t in targets:
+                if found_rhs:
+                    # prefer real request input over parameter-derived taint
+                    root = None if any(r is None for _, r in found_rhs) else found_rhs[0][1]
+                    desc = f"assigned from request input on line {idx + 1}" if root is None else "derived from a parameter"
+                    tainted[t] = (desc, root)
+                elif is_decl and t in tainted:
+                    del tainted[t]  # a fresh declaration with a clean value starts a new variable
+        return hits, returned
+
+    # Function summaries via a worklist: when a summary changes, its callers are re-analyzed,
+    # so f -> g -> ... -> sink chains of any depth resolve. Budget caps pathological files.
+    def summarize(fn: _FuncInfo) -> _FuncSummary:
+        initial: Dict[str, Taint] = {}
+        for i, names in enumerate(fn.params):
+            for nm in names:
+                initial[nm] = (f"parameter `{fn.param_labels[i]}` of `{fn.name}()`", i)
+        hits, returned = run(fn.start, fn.end, initial, True)
+        if fn.expr_body is not None:  # expression-bodied arrows return their expression
+            for i, names in enumerate(fn.params):
+                if any(_name_re(nm).search(fn.expr_body) for nm in names):
+                    returned.add(i)
+            if REQUEST_SOURCE_RE.search(fn.expr_body):
+                returned.add(None)
+        param_sinks: Dict[int, List[Tuple[TaintSink, int, str, Tuple[str, ...]]]] = {}
+        for sink, line_idx, _via, root, chain in hits:
+            if root is not None and fn.name not in chain:  # ignore recursion
+                entry = (sink, line_idx, fn.param_labels[root], chain)
+                if entry not in param_sinks.setdefault(root, []):
+                    param_sinks[root].append(entry)
+        return _FuncSummary(param_sinks, {r for r in returned if r is not None}, None in returned)
+
+    def summary_key(summ: _FuncSummary) -> Tuple[object, ...]:
+        return (
+            tuple(sorted((i, tuple((e[0].rule_id, e[1]) for e in v)) for i, v in summ.param_sinks.items())),
+            tuple(sorted(summ.param_returns)),
+            summ.returns_source,
+        )
+
+    callers: Dict[str, Set[str]] = {name: set() for name in func_by_name}
+    for fn in func_by_name.values():
+        region = "\n".join(code_lines[fn.start: fn.end + 1])
+        for name, _cm in calls_in(region):
+            if name != fn.name:
+                callers[name].add(fn.name)
+
+    worklist = list(reversed(list(func_by_name)))  # later definitions are often callees
+    queued = set(worklist)
+    budget = 20 * len(worklist) + 50
+    while worklist and budget > 0:
+        budget -= 1
+        name = worklist.pop(0)
+        queued.discard(name)
+        new_summary = summarize(func_by_name[name])
+        old_summary = summaries.get(name)
+        summaries[name] = new_summary
+        if old_summary is None or summary_key(old_summary) != summary_key(new_summary):
+            for caller in callers[name]:
+                if caller not in queued:
+                    worklist.append(caller)
+                    queued.add(caller)
+
+    # Main pass over the whole file: only real request input (root None) is reported.
+    all_hits, _ = run(0, len(code_lines) - 1, {}, False)
+    results: List[Finding] = []
+    seen_keys: Set[Tuple[int, str]] = set()
+    for sink, line_idx, via, root, _chain in all_hits:
+        if root is not None or (line_idx, sink.rule_id) in seen_keys:
             continue
-        source = None if SANITIZER_RE.search(rhs) else first_tainted(rhs)
-        for t in targets:
-            if source is not None:
-                tainted[t] = idx + 1
-            elif is_decl and t in tainted:
-                # A fresh declaration with a clean value starts a new variable.
-                del tainted[t]
-    return hits
+        seen_keys.add((line_idx, sink.rule_id))
+        results.append(
+            Finding(
+                severity=sink.severity,
+                category=sink.category,
+                rule_id=sink.rule_id,
+                file=rel,
+                line=line_idx + 1,
+                message=sink.message.format(via=via),
+                snippet=(lines[line_idx] if line_idx < len(lines) else "").strip()[:120],
+            )
+        )
+    reported = {(f.line, f.rule_id) for f in results}
+    return results, {key for key in cleared if key not in reported}
 
 
 def scan_repository(
@@ -1579,7 +1929,11 @@ def scan_repository(
         if len(findings) < max_findings and ext in TAINT_JS_EXTS | {".py"}:
             already = {(f.line, f.rule_id) for f in findings if f.file == rel}
             shell_lines = {f.line for f in findings if f.file == rel and f.rule_id in {"command-eval-sink", "ast-py-subprocess-shell"}}
-            for taint_hit in analyze_request_taint(rel, content, lines, ext):
+            taint_hits, cleared = analyze_request_taint_full(rel, content, lines, ext)
+            if cleared:
+                findings[:] = [f for f in findings if f.file != rel or (f.line, f.rule_id) not in cleared]
+                already = {(f.line, f.rule_id) for f in findings if f.file == rel}
+            for taint_hit in taint_hits:
                 if (taint_hit.line, taint_hit.rule_id) in already:
                     continue
                 if taint_hit.rule_id == "shell-command-interpolation" and taint_hit.line in shell_lines:
