@@ -51,8 +51,8 @@ export const SKILL_FILES_META: SkillFileMeta[] = [
     language: 'markdown',
     summary:
       '5-phase workflow covering stack discovery, README-first domain & brand profiling, progressive disclosure across 5 playbooks, CI gates, and mandatory verification.',
-    lines: 242,
-    bytes: 14212,
+    lines: 243,
+    bytes: 14346,
   },
   {
     id: 'ref-security-api',
@@ -135,8 +135,8 @@ export const SKILL_FILES_META: SkillFileMeta[] = [
     language: 'python',
     summary:
       'Zero-dependency Python 3.8+ CLI loading rules/rules.json with stdlib AST checks, 12-sink cross-file taint tracking, SARIF 2.1.0, --baseline, inline slop-ignore, incremental --watch cache, --jobs N, --fail-on, and .slopignore.',
-    lines: 3696,
-    bytes: 149597,
+    lines: 3860,
+    bytes: 162770,
   },
   {
     id: 'script-benchmark',

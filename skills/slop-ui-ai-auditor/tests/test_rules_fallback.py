@@ -80,6 +80,9 @@ class TestRulesFallback(unittest.TestCase):
             result = self._run(tool / "scan_slop.py", tool)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn("built-in copy", result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["metadata"]["rules_source"], "rules.json")
+            self.assertEqual(report["findings"], [])
 
     def test_missing_override_file_gives_clear_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

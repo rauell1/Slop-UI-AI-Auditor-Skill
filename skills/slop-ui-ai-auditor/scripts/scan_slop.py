@@ -462,6 +462,9 @@ def _load_rules_json() -> dict:
 
 
 _RULES_DATA = _load_rules_json()
+_ACTIVE_RULES_PATH: Optional[Path] = (
+    Path(RULES_SOURCE).resolve() if RULES_SOURCE and RULES_SOURCE != "embedded" else None
+)
 
 LINE_RULES: List[PatternRule] = []
 _LINE_RULE_HINTS: Dict[str, Tuple[Tuple[str, ...], bool]] = {}
@@ -3321,7 +3324,12 @@ def scan_repository(
         if ext:
             ext_counts[ext] += 1
 
-        if path.name in _SKIPPED_BASENAMES or rel == "rules/rules.json" or rel.endswith("/rules/rules.json"):
+        if (
+            path.name in _SKIPPED_BASENAMES
+            or rel == "rules/rules.json"
+            or rel.endswith("/rules/rules.json")
+            or (_ACTIVE_RULES_PATH is not None and path.name == _ACTIVE_RULES_PATH.name and path.resolve() == _ACTIVE_RULES_PATH)
+        ):
             continue
 
         try:
