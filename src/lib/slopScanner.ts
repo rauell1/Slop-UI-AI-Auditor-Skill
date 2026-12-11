@@ -9,7 +9,7 @@ import {
   extractBrandColorsFromText,
   type DomainDetectionResult,
 } from './domainBlueprints';
-import { analyzeRequestTaintFull, blankNonCode } from './requestTaint';
+import { analyzeRepositoryTaint, analyzeRequestTaintFull, blankNonCode, posixNorm, type TaintAnalysis } from './requestTaint';
 
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low';
 
@@ -400,7 +400,11 @@ export function shouldScanUploadedPath(path: string, sizeBytes: number): boolean
   return SCANNABLE_EXTENSIONS.has(getExtension(basename));
 }
 
-export function scanCodeSnippet(filename: string, code: string): ScanFinding[] {
+/**
+ * Scan one file. `precomputedTaint` carries this file's share of a multi-file request-input
+ * analysis (see `scanProjectFiles`); without it the file is analyzed on its own.
+ */
+export function scanCodeSnippet(filename: string, code: string, precomputedTaint?: TaintAnalysis): ScanFinding[] {
   const findings: ScanFinding[] = [];
   const ext = getExtension(filename);
   const stem = getStem(filename);
@@ -627,7 +631,7 @@ export function scanCodeSnippet(filename: string, code: string): ScanFinding[] {
   });
 
   // Request-input variable tracking; skip lines a line rule already reported.
-  const taint = analyzeRequestTaintFull(code, ext);
+  const taint = precomputedTaint ?? analyzeRequestTaintFull(code, ext);
   if (taint.cleared.size) {
     // The tracker proved these lines clean (sanitizer or helper), so drop pattern-rule hits there.
     for (let k = findings.length - 1; k >= 0; k -= 1) {
@@ -667,6 +671,18 @@ export function scanProjectFiles(
   const cssParts: string[] = [];
   let totalLines = 0;
 
+  // Request input is tracked across the whole upload, so a helper in one file can be reported
+  // for request input passed to it from another.
+  const repoTaint = analyzeRepositoryTaint(files.map((f) => ({ path: f.path, content: f.content })));
+  const taintByFile = new Map<string, TaintAnalysis>();
+  for (const file of files) {
+    const norm = posixNorm(file.path);
+    taintByFile.set(file.path, {
+      hits: repoTaint.hits.filter((h) => h.file === norm),
+      cleared: repoTaint.cleared.get(norm) ?? new Set(),
+    });
+  }
+
   for (const file of files) {
     totalLines += file.content.split('\n').length;
     const lowerPath = file.path.toLowerCase();
@@ -686,7 +702,7 @@ export function scanProjectFiles(
       cssParts.push(file.content);
     }
 
-    const fileFindings = scanCodeSnippet(file.path, file.content);
+    const fileFindings = scanCodeSnippet(file.path, file.content, taintByFile.get(file.path));
     allFindings.push(...fileFindings);
   }
 

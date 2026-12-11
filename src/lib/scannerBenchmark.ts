@@ -19,6 +19,10 @@ export interface BenchmarkFixture {
   expectedRule: string | null;
   description: string;
   content: string;
+  /** Other files scanned together with `filename`, for cross-file cases. */
+  extraFiles?: { path: string; content: string }[];
+  /** When set, the expected rule must be reported in this file (where the sink is). */
+  expectedFile?: string;
 }
 
 export interface BenchmarkCaseResult {
@@ -538,6 +542,115 @@ export const BENCHMARK_FIXTURES: BenchmarkFixture[] = [
     description: "A parameter that never reaches the sink, and a helper returning a constant",
     content: "import requests\nfrom flask import request\n\n\ndef status(url):\n    return requests.get(\"https://status.example.com\", timeout=3).ok\n\n\ndef label(name):\n    return \"fixed\"\n\n\ndef view():\n    status(request.args[\"u\"])\n    return open(label(request.args[\"n\"])).read()\n",
   },
+  {
+    id: "xfile-es-import",
+    category: "Cross-File Tracking",
+    kind: 'must_catch',
+    filename: "server/routes/proxy.ts",
+    expectedRule: "ssrf-user-controlled-url",
+    description: "Request input passed to a helper imported from another file reaches fetch() there",
+    content: "import { loadRemote } from '../lib/remote';\n\nrouter.get('/proxy', async (req, res) => {\n  res.send(await loadRemote(req.query.url));\n});\n",
+    extraFiles: [
+      { path: "server/lib/remote.ts", content: "export async function loadRemote(target: string) {\n  return fetch(target, { signal: AbortSignal.timeout(5000) });\n}\n" },
+    ],
+    expectedFile: "server/lib/remote.ts",
+  },
+  {
+    id: "xfile-require",
+    category: "Cross-File Tracking",
+    kind: 'must_catch',
+    filename: "server/routes/files.js",
+    expectedRule: "path-traversal-user-input",
+    description: "CommonJS require() of a helper whose parameter becomes a file path",
+    content: "const { readUpload } = require('../lib/files');\n\nrouter.get('/f', (req, res) => {\n  res.send(readUpload(req.params.name));\n});\n",
+    extraFiles: [
+      { path: "server/lib/files.js", content: "const fs = require('fs');\n\nfunction readUpload(name) {\n  return fs.readFileSync('/srv/uploads/' + name);\n}\n\nmodule.exports = { readUpload };\n" },
+    ],
+    expectedFile: "server/lib/files.js",
+  },
+  {
+    id: "xfile-barrel-namespace",
+    category: "Cross-File Tracking",
+    kind: 'must_catch',
+    filename: "server/routes/login.ts",
+    expectedRule: "open-redirect-user-input",
+    description: "Namespace import through an @/ alias and an export * barrel",
+    content: "import * as nav from '@/lib';\n\nrouter.get('/done', (req, res) => {\n  nav.sendTo(res, req.query.next);\n});\n",
+    extraFiles: [
+      { path: "src/lib/index.ts", content: "export * from './nav';\n" },
+      { path: "src/lib/nav.ts", content: "export function sendTo(res, target: string) {\n  res.redirect(target);\n}\n" },
+    ],
+    expectedFile: "src/lib/nav.ts",
+  },
+  {
+    id: "xfile-returned-input",
+    category: "Cross-File Tracking",
+    kind: 'must_catch',
+    filename: "server/routes/back.ts",
+    expectedRule: "open-redirect-user-input",
+    description: "A helper in another file returns request input that the caller redirects to",
+    content: "import { nextUrl } from '../lib/params';\n\nrouter.get('/back', (req, res) => {\n  res.redirect(nextUrl(req));\n});\n",
+    extraFiles: [
+      { path: "server/lib/params.ts", content: "export function nextUrl(req) {\n  return req.query.next;\n}\n" },
+    ],
+    expectedFile: "server/routes/back.ts",
+  },
+  {
+    id: "xfile-py-from-import",
+    category: "Cross-File Tracking",
+    kind: 'must_catch',
+    filename: "app/views.py",
+    expectedRule: "ssrf-user-controlled-url",
+    description: "Python from-import of a helper whose parameter becomes an outbound URL",
+    content: "from flask import request\n\nfrom app.services.http import fetch_remote\n\n\ndef proxy():\n    return fetch_remote(request.args[\"url\"])\n",
+    extraFiles: [
+      { path: "app/__init__.py", content: "" },
+      { path: "app/services/__init__.py", content: "" },
+      { path: "app/services/http.py", content: "import requests\n\n\ndef fetch_remote(url):\n    return requests.get(url, timeout=5).text\n" },
+    ],
+    expectedFile: "app/services/http.py",
+  },
+  {
+    id: "xfile-py-module-alias",
+    category: "Cross-File Tracking",
+    kind: 'must_catch',
+    filename: "app/download.py",
+    expectedRule: "path-traversal-user-input",
+    description: "Relative import of a module, then a call through its alias",
+    content: "from flask import request\n\nfrom .services import storage as st\n\n\ndef download():\n    return st.read_file(request.form[\"name\"])\n",
+    extraFiles: [
+      { path: "app/__init__.py", content: "" },
+      { path: "app/services/__init__.py", content: "" },
+      { path: "app/services/storage.py", content: "import os\n\n\ndef read_file(name):\n    full = os.path.join(\"/srv\", name)\n    with open(full) as fh:\n        return fh.read()\n" },
+    ],
+    expectedFile: "app/services/storage.py",
+  },
+  {
+    id: "safe-xfile-js",
+    category: "Cross-File Tracking",
+    kind: 'must_ignore',
+    filename: "server/routes/safe.ts",
+    expectedRule: null,
+    description: "Imported helpers called with constants, or whose parameter never reaches a sink",
+    content: "import { loadRemote, status } from '../lib/remote';\nimport { sendTo } from '../lib/nav';\n\nrouter.get('/s', async (req, res) => {\n  await loadRemote('https://static.example.com');\n  await status(req.query.url);\n  sendTo(res, req.query.next);\n});\n",
+    extraFiles: [
+      { path: "server/lib/remote.ts", content: "export async function loadRemote(target: string) {\n  return fetch(target, { signal: AbortSignal.timeout(5000) });\n}\nexport async function status(url: string) {\n  return fetch('https://status.example.com', { signal: AbortSignal.timeout(1000) });\n}\n" },
+      { path: "server/lib/nav.ts", content: "export function sendTo(res, target: string) {\n  res.json({ target });\n}\n" },
+    ],
+  },
+  {
+    id: "safe-xfile-py",
+    category: "Cross-File Tracking",
+    kind: 'must_ignore',
+    filename: "app/views.py",
+    expectedRule: null,
+    description: "An imported helper that ignores its parameter, and one that returns a constant",
+    content: "import requests\nfrom flask import request\n\nfrom app.util import label, ping\n\n\ndef view():\n    ping(request.args[\"u\"])\n    return requests.get(label(request.args[\"n\"]), timeout=3).text\n",
+    extraFiles: [
+      { path: "app/__init__.py", content: "" },
+      { path: "app/util.py", content: "import requests\n\n\ndef ping(url):\n    return requests.get(\"https://status.example.com\", timeout=3).ok\n\n\ndef label(name):\n    return \"https://fixed.example.com\"\n" },
+    ],
+  },
 ];
 
 export function runClientBenchmark(scaleFiles = 500): BenchmarkSummary {
@@ -547,12 +660,22 @@ export function runClientBenchmark(scaleFiles = 500): BenchmarkSummary {
   let fn = 0;
 
   const cases: BenchmarkCaseResult[] = BENCHMARK_FIXTURES.map((fixture) => {
-    const findings = scanCodeSnippet(fixture.filename, fixture.content);
+    const findings = fixture.extraFiles
+      ? scanProjectFiles(
+          [{ path: fixture.filename, content: fixture.content }, ...fixture.extraFiles].map((f) => ({
+            ...f,
+            bytes: f.content.length,
+          })),
+        ).findings
+      : scanCodeSnippet(fixture.filename, fixture.content);
     const matchedRules = Array.from(new Set(findings.map((f) => f.ruleId))).sort();
 
     let passed = false;
     if (fixture.kind === 'must_catch') {
       passed = fixture.expectedRule !== null && matchedRules.includes(fixture.expectedRule);
+      if (passed && fixture.expectedFile) {
+        passed = findings.some((f) => f.ruleId === fixture.expectedRule && f.file === fixture.expectedFile);
+      }
       if (passed) tp += 1;
       else fn += 1;
     } else {

@@ -143,7 +143,7 @@ export const SKILL_FILES: SkillFile[] = [
     role: 'Script',
     language: 'python',
     summary:
-      'Zero-dependency evaluation harness measuring Precision, Recall, F1 across 62 must-catch/must-ignore fixtures plus synthetic 500-file throughput benchmarking.',
+      'Zero-dependency evaluation harness measuring Precision, Recall, F1 across 70 must-catch/must-ignore fixtures plus synthetic 500-file throughput benchmarking.',
     content: benchmarkScriptRaw,
     lines: lineCount(benchmarkScriptRaw),
     bytes: byteLength(benchmarkScriptRaw),

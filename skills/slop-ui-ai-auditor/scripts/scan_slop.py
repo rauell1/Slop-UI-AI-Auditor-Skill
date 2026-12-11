@@ -27,7 +27,7 @@ import shutil
 import sys
 import time
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Pattern, Set, Tuple
 
@@ -1243,19 +1243,23 @@ class _FuncInfo:
 
 @dataclass
 class _FuncSummary:
-    # param index -> [(sink, sink line 0-based, param label, inner call chain)]
-    param_sinks: Dict[int, List[Tuple["TaintSink", int, str, Tuple[str, ...]]]]
+    # param index -> [(sink, sink file, sink line 0-based, param label, inner call chain)]
+    param_sinks: Dict[int, List[Tuple["TaintSink", str, int, str, Tuple[str, ...]]]]
     param_returns: Set[int]
     returns_source: bool
 
 
-CALL_TOKEN_RE = re.compile(r"(?:(?<![\w$.])|\b(?:this|self)\.)([A-Za-z_$][\w$]*)\s*\(")
 JS_FUNC_DECL_RE = re.compile(
     r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\("
 )
 JS_FUNC_EXPR_RE = re.compile(
     r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=\s*(?:async\s+)?"
     r"(?:function\b[^(]*\(|\(|([A-Za-z_$][\w$]*)\s*=>)"
+)
+# `module.exports = function (...)`, `exports.name = (...) =>` and an anonymous `export default`
+JS_EXPORTS_FUNC_RE = re.compile(
+    r"^\s*(?:module\.exports|(?:module\.)?exports\.([A-Za-z_$][\w$]*)|export\s+default)\s*=?\s*(?:async\s+)?"
+    r"(?:function\b\s*\*?\s*[A-Za-z_$]?[\w$]*\s*\(|\(|([A-Za-z_$][\w$]*)\s*=>)"
 )
 JS_METHOD_RE = re.compile(
     r"^\s*(?:(?:public|private|protected|static|async|readonly|override)\s+)*([A-Za-z_$][\w$]*)\s*\("
@@ -1294,9 +1298,9 @@ def _find_js_functions(code: str, code_lines: List[str], line_starts: List[int])
         if m:
             name, paren_at = m.group(1), m.end() - 1
         else:
-            m = JS_FUNC_EXPR_RE.match(ln)
+            m = JS_FUNC_EXPR_RE.match(ln) or JS_EXPORTS_FUNC_RE.match(ln)
             if m:
-                name = m.group(1)
+                name = m.group(1) or "default"
                 if m.group(2):
                     single_param = m.group(2)
                 else:
@@ -1381,6 +1385,222 @@ def _describe_chain(chain: Tuple[str, ...]) -> str:
     return ", passed on through " + ", ".join(names)
 
 
+# --- Repository-wide request-input tracking (functions summarized across imports) ----------------
+
+JS_IMPORT_FROM_RE = re.compile(r"""^\s*import\s+(?!type\b)([^'"]+?)\s+from\s+['"]([^'"]+)['"]""")
+JS_REQUIRE_RE = re.compile(
+    r"""^\s*(?:const|let|var)\s+(\{[^}]*\}|[A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)"""
+)
+JS_REEXPORT_RE = re.compile(r"""^\s*export\s+(\*|\{[^}]*\})\s+from\s+['"]([^'"]+)['"]""")
+JS_DEFAULT_EXPORT_RE = re.compile(
+    r"^\s*(?:export\s+default\s+(?:async\s+)?(?:function\s*\*?\s*)?|module\.exports\s*=\s*)([A-Za-z_$][\w$]*)\s*(?:[;(]|$)"
+)
+JS_EXPORTS_ALIAS_RE = re.compile(r"^\s*(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\s*;?\s*$")
+PY_FROM_IMPORT_RE = re.compile(r"^\s*from\s+(\.*[\w.]*)\s+import\s+(.+)$")
+PY_IMPORT_RE = re.compile(r"^\s*import\s+(.+)$")
+JS_RESOLVE_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+DOTTED_CALL_RE = re.compile(
+    r"(?:(?<![\w$.])|\b(?:this|self)\.)([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\("
+)
+
+FuncKey = Tuple[str, str]  # (module path, function name)
+
+
+@dataclass
+class _Module:
+    rel: str
+    python: bool
+    content: str
+    lines: List[str]
+    code: str = ""
+    code_lines: List[str] = field(default_factory=list)
+    line_starts: List[int] = field(default_factory=list)
+    funcs: Dict[str, _FuncInfo] = field(default_factory=dict)
+    imports: Dict[str, Tuple[str, str]] = field(default_factory=dict)  # local -> (module, remote name)
+    namespaces: Dict[str, str] = field(default_factory=dict)  # local alias -> module
+    star_exports: List[str] = field(default_factory=list)
+    export_alias: Dict[str, str] = field(default_factory=dict)  # exported name -> local function
+    has_source: bool = False
+
+
+def _posix_norm(path: str) -> str:
+    parts: List[str] = []
+    for part in path.replace("\\", "/").split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(part)
+    return "/".join(parts)
+
+
+def _resolve_js_spec(importer: str, spec: str, known: Set[str]) -> Optional[str]:
+    if spec.startswith("."):
+        bases = [_posix_norm(str(Path(importer).parent / spec))]
+    elif spec.startswith(("@/", "~/")):
+        bases = [_posix_norm(spec[2:]), _posix_norm("src/" + spec[2:])]
+    elif spec.startswith("/"):
+        bases = [_posix_norm(spec)]
+    else:
+        return None  # a package from node_modules
+    for base in bases:
+        candidates = [base] + [base + e for e in JS_RESOLVE_EXTS] + [f"{base}/index{e}" for e in JS_RESOLVE_EXTS]
+        if base.endswith((".js", ".mjs", ".cjs")):  # TypeScript ESM imports name the emitted .js file
+            stem = base.rsplit(".", 1)[0]
+            candidates += [stem + ".ts", stem + ".tsx"]
+        for cand in candidates:
+            if cand in known:
+                return cand
+    return None
+
+
+def _resolve_py_module(importer: str, module: str, known: Set[str]) -> Optional[str]:
+    if module.startswith("."):
+        dots = len(module) - len(module.lstrip("."))
+        base = Path(importer).parent
+        for _ in range(dots - 1):
+            base = base.parent
+        rest = module.lstrip(".")
+        roots = [str(base / rest.replace(".", "/")) if rest else str(base)]
+    else:
+        rel_path = module.replace(".", "/")
+        roots = [rel_path]
+        # src/ layouts and imports relative to a parent package directory
+        parent = Path(importer).parent
+        while str(parent) not in ("", "."):
+            roots.append(str(parent / rel_path))
+            parent = parent.parent
+        roots.append("src/" + rel_path)
+    for root in roots:
+        root = _posix_norm(root)
+        for cand in (root + ".py", root + "/__init__.py"):
+            if cand in known:
+                return cand
+    return None
+
+
+def _parse_imports(mod: _Module, known: Set[str]) -> None:
+    """Fill a module's import, namespace, re-export and export-alias tables."""
+    lines = mod.lines
+    keys = ("import",) if mod.python else ("import", "require", "export")
+    for idx, raw in enumerate(lines):
+        if not any(k in raw for k in keys):
+            continue
+        if mod.python:
+            m = PY_FROM_IMPORT_RE.match(raw)
+            if m:
+                names_text = m.group(2)
+                k = idx
+                if "(" in names_text:
+                    while ")" not in names_text and k + 1 < len(lines) and k - idx < 40:
+                        k += 1
+                        names_text += " " + lines[k]
+                names_text = names_text.split("#", 1)[0].replace("(", " ").replace(")", " ").replace("\\", " ")
+                module = m.group(1)
+                target = _resolve_py_module(mod.rel, module, known)
+                for part in names_text.split(","):
+                    bits = part.split()
+                    if not bits:
+                        continue
+                    if bits[0] == "*":
+                        if target:
+                            mod.star_exports.append(target)
+                        continue
+                    remote = bits[0]
+                    local = bits[2] if len(bits) >= 3 and bits[1] == "as" else remote
+                    sub_spec = f"{module}.{remote}" if module.strip(".") else f"{module}{remote}"
+                    submodule = _resolve_py_module(mod.rel, sub_spec, known)
+                    if submodule and submodule != target:
+                        mod.namespaces[local] = submodule  # `from pkg import module` binds a module
+                    elif target:
+                        mod.imports[local] = (target, remote)
+                continue
+            m = PY_IMPORT_RE.match(raw)
+            if m and not raw.lstrip().startswith("import ("):
+                for part in m.group(1).split("#", 1)[0].split(","):
+                    bits = part.split()
+                    if not bits:
+                        continue
+                    target = _resolve_py_module(mod.rel, bits[0], known)
+                    if target:
+                        local = bits[2] if len(bits) >= 3 and bits[1] == "as" else bits[0]
+                        mod.namespaces[local] = target
+            continue
+
+        m = JS_IMPORT_FROM_RE.match(raw)
+        if m:
+            target = _resolve_js_spec(mod.rel, m.group(2), known)
+            if not target:
+                continue
+            clause = m.group(1).strip()
+            ns = re.search(r"\*\s+as\s+([A-Za-z_$][\w$]*)", clause)
+            if ns:
+                mod.namespaces[ns.group(1)] = target
+            named = re.search(r"\{([^}]*)\}", clause)
+            if named:
+                for part in named.group(1).split(","):
+                    bits = part.replace("type ", " ").split()
+                    if not bits:
+                        continue
+                    remote = bits[0]
+                    local = bits[2] if len(bits) >= 3 and bits[1] == "as" else remote
+                    mod.imports[local] = (target, remote)
+            default = re.match(r"([A-Za-z_$][\w$]*)\s*(?:,|$)", clause)
+            if default and not clause.startswith(("{", "*")):
+                mod.imports[default.group(1)] = (target, "default")
+            continue
+        m = JS_REQUIRE_RE.match(raw)
+        if m:
+            target = _resolve_js_spec(mod.rel, m.group(2), known)
+            if not target:
+                continue
+            binding = m.group(1)
+            if binding.startswith("{"):
+                for part in binding.strip("{}").split(","):
+                    part = part.strip()
+                    if not part:
+                        continue
+                    remote, _, local = part.partition(":")
+                    mod.imports[(local or remote).strip()] = (target, remote.strip())
+            else:
+                mod.namespaces[binding] = target
+                mod.imports[binding] = (target, "default")  # `const fn = require('./fn')` then fn(x)
+            continue
+        m = JS_REEXPORT_RE.match(raw)
+        if m:
+            target = _resolve_js_spec(mod.rel, m.group(2), known)
+            if not target:
+                continue
+            if m.group(1) == "*":
+                mod.star_exports.append(target)
+            else:
+                for part in m.group(1).strip("{}").split(","):
+                    bits = part.split()
+                    if not bits:
+                        continue
+                    remote = bits[0]
+                    exported = bits[2] if len(bits) >= 3 and bits[1] == "as" else remote
+                    mod.imports[exported] = (target, remote)
+            continue
+        m = JS_DEFAULT_EXPORT_RE.match(raw)
+        if m and m.group(1) not in ("function", "class", "async"):
+            mod.export_alias["default"] = m.group(1)
+            continue
+        m = JS_EXPORTS_ALIAS_RE.match(raw)
+        if m:
+            mod.export_alias[m.group(1)] = m.group(2)
+            continue
+        m = re.match(r"^\s*module\.exports\s*=\s*\{([^}]*)\}", raw)
+        if m:
+            for part in m.group(1).split(","):
+                key, _, val = part.partition(":")
+                key, val = key.strip(), (val or key).strip()
+                if re.fullmatch(r"[A-Za-z_$][\w$]*", key) and re.fullmatch(r"[A-Za-z_$][\w$]*", val):
+                    mod.export_alias[key] = val
+
+
 def analyze_request_taint(rel: str, content: str, lines: List[str], ext: str) -> List[Finding]:
     return analyze_request_taint_full(rel, content, lines, ext)[0]
 
@@ -1388,86 +1608,158 @@ def analyze_request_taint(rel: str, content: str, lines: List[str], ext: str) ->
 def analyze_request_taint_full(
     rel: str, content: str, lines: List[str], ext: str
 ) -> Tuple[List[Finding], Set[Tuple[int, str]]]:
-    """Return (findings, cleared): `cleared` holds (line, rule) pairs where request input
-    reaches a sink only through a sanitizer or a helper whose summary shows it does not
-    flow out, so a plain pattern-rule hit there is a false positive."""
-    python = ext == ".py"
-    if not python and ext not in TAINT_JS_EXTS:
-        return [], set()
-    if not REQUEST_SOURCE_RE.search(content):
-        return [], set()  # cheap pre-check on the raw text before tokenizing
-    code = _blank_non_code(content, python)
-    if not REQUEST_SOURCE_RE.search(code):
-        return [], set()
-    code_lines = code.split("\n")
-    line_starts = [0]
-    for ln in code_lines[:-1]:
-        line_starts.append(line_starts[-1] + len(ln) + 1)
-    sinks = PY_TAINT_SINKS if python else JS_TAINT_SINKS
+    """Single-file entry point (the repository scan uses `analyze_repository_taint`)."""
+    findings, cleared = analyze_repository_taint([(rel, content, lines, ext)])
+    return [f for f in findings if f.file == rel], cleared.get(rel, set())
 
-    def rhs_from(idx: int, first: str) -> str:
-        """Join continuation lines while brackets stay open (max 6 lines)."""
-        text = first
-        k = idx
-        while k + 1 < len(code_lines) and k - idx < 6:
-            opened = sum(text.count(c) for c in "([{") - sum(text.count(c) for c in ")]}")
-            if text.strip() and opened <= 0 and not text.rstrip().endswith(("+", "\\", "=", "?", ":", "||", "&&", "??")):
-                break
-            k += 1
-            text += "\n" + code_lines[k]
-        return text
 
-    funcs = (_find_py_functions(content) if python else _find_js_functions(code, code_lines, line_starts))[:2000]
-    func_by_name: Dict[str, _FuncInfo] = {}
-    for fn in funcs:
-        func_by_name.setdefault(fn.name, fn)
-    summaries: Dict[str, _FuncSummary] = {}
-    def calls_in(text: str) -> Iterable[Tuple[str, re.Match]]:
-        """Calls in `text` to functions defined in this file: (name, match ending at the open paren)."""
-        for cm in CALL_TOKEN_RE.finditer(text):
-            if cm.group(1) in func_by_name:
-                yield cm.group(1), cm
+def analyze_repository_taint(
+    files: List[Tuple[str, str, List[str], str]],
+) -> Tuple[List[Finding], Dict[str, Set[Tuple[int, str]]]]:
+    """Track request input across functions and files.
 
-    cleared: Set[Tuple[int, str]] = set()  # (1-based line, rule) the main pass proved clean
+    `files` holds (path, content, lines, ext) for every JS/TS/Python file scanned. Returns the
+    findings (a sink may sit in a different file from the request input that reaches it) and,
+    per file, `cleared` (line, rule) pairs where request input reaches a sink only through a
+    sanitizer or a helper whose summary shows it does not flow out, so a plain pattern-rule
+    hit there is a false positive."""
+    modules: Dict[str, _Module] = {}
+    for rel, content, lines, ext in files:
+        if ext == ".py" or ext in TAINT_JS_EXTS:
+            modules[rel] = _Module(rel=rel, python=ext == ".py", content=content, lines=lines)
+    if not modules:
+        return [], {}
+    known = set(modules)
+    for mod in modules.values():
+        _parse_imports(mod, known)
 
-    # Taint value: (description for messages, root). root None = real request input,
-    # root i = parameter i of the function being summarized.
+    # Only modules where request input appears, plus everything they import (transitively),
+    # can matter; skip tokenizing the rest.
+    # Modules that import one of those (directly or through other importers) can call a helper
+    # that returns request input, so they count too.
+    importers: Dict[str, Set[str]] = {}
+    for rel, mod in modules.items():
+        for target in {t for t, _ in mod.imports.values()} | set(mod.namespaces.values()) | set(mod.star_exports):
+            importers.setdefault(target, set()).add(rel)
+    seeds: Set[str] = set()
+    stack = [rel for rel, mod in modules.items() if REQUEST_SOURCE_RE.search(mod.content)]
+    while stack:
+        rel = stack.pop()
+        if rel in seeds:
+            continue
+        seeds.add(rel)
+        stack.extend(importers.get(rel, ()))
+    relevant: Set[str] = set()
+    stack = list(seeds)
+    while stack:
+        rel = stack.pop()
+        if rel in relevant:
+            continue
+        relevant.add(rel)
+        mod = modules[rel]
+        stack.extend(t for t, _ in mod.imports.values())
+        stack.extend(mod.namespaces.values())
+        stack.extend(mod.star_exports)
+    if not relevant:
+        return [], {}
+
+    for rel in relevant:
+        mod = modules[rel]
+        mod.code = _blank_non_code(mod.content, mod.python)
+        mod.code_lines = mod.code.split("\n")
+        starts = [0]
+        for ln in mod.code_lines[:-1]:
+            starts.append(starts[-1] + len(ln) + 1)
+        mod.line_starts = starts
+        mod.has_source = bool(REQUEST_SOURCE_RE.search(mod.code))
+        found = _find_py_functions(mod.content) if mod.python else _find_js_functions(mod.code, mod.code_lines, starts)
+        for fn in found[:2000]:
+            mod.funcs.setdefault(fn.name, fn)
+
+    def resolve_export(rel: str, name: str, depth: int = 0) -> Optional[FuncKey]:
+        mod = modules.get(rel)
+        if mod is None or rel not in relevant or depth > 6:
+            return None
+        name = mod.export_alias.get(name, name)
+        if name in mod.funcs:
+            return (rel, name)
+        if name in mod.imports:
+            target, remote = mod.imports[name]
+            hit = resolve_export(target, remote, depth + 1)
+            if hit:
+                return hit
+        for star in mod.star_exports:
+            hit = resolve_export(star, name, depth + 1)
+            if hit:
+                return hit
+        return None
+
+    def resolve_call(mod: _Module, token: str) -> Optional[FuncKey]:
+        if "." not in token:
+            if token in mod.funcs:
+                return (mod.rel, token)
+            if token in mod.imports:
+                return resolve_export(*mod.imports[token])
+            return None
+        parts = token.split(".")
+        if parts[0] in ("this", "self") and len(parts) == 2:
+            return (mod.rel, parts[1]) if parts[1] in mod.funcs else None
+        for cut in range(len(parts) - 1, 0, -1):  # longest namespace prefix first
+            prefix = ".".join(parts[:cut])
+            if prefix in mod.namespaces and cut == len(parts) - 1:
+                return resolve_export(mod.namespaces[prefix], parts[-1])
+        return None
+
+    def calls_in(mod: _Module, text: str) -> Iterable[Tuple[FuncKey, str, re.Match]]:
+        for cm in DOTTED_CALL_RE.finditer(text):
+            key = resolve_call(mod, cm.group(1))
+            if key:
+                yield key, cm.group(1).split(".")[-1], cm
+
+    summaries: Dict[FuncKey, _FuncSummary] = {}
+    cleared: Dict[str, Set[Tuple[int, str]]] = {}
     Taint = Tuple[str, Optional[int]]
+    Hit = Tuple[TaintSink, str, int, str, Optional[int], Tuple[str, ...]]
 
-    def run(
-        start: int,
-        end: int,
-        initial: Dict[str, Taint],
-        in_function: bool,
-    ) -> Tuple[List[Tuple[TaintSink, int, str, Optional[int], Tuple[str, ...]]], Set[Optional[int]]]:
-        """Analyze lines [start, end]; return (hits, roots reaching a `return`).
-        A hit is (sink, line, via-text, root, call chain from this region into the sink)."""
+    def run(mod: _Module, start: int, end: int, initial: Dict[str, Taint], in_function: bool) -> Tuple[List[Hit], Set[Optional[int]]]:
+        """Analyze lines [start, end] of `mod`; return (hits, roots reaching a `return`).
+        A hit is (sink, file, line, via-text, root, call chain); root None = real request input."""
+        python = mod.python
+        code, code_lines, line_starts, lines, content = mod.code, mod.code_lines, mod.line_starts, mod.lines, mod.content
+        sinks = PY_TAINT_SINKS if python else JS_TAINT_SINKS
         tainted: Dict[str, Taint] = dict(initial)
-        hits: List[Tuple[TaintSink, int, str, Optional[int], Tuple[str, ...]]] = []
-
+        hits: List[Hit] = []
         returned: Set[Optional[int]] = set()
 
+        def rhs_from(idx: int, first: str) -> str:
+            text = first
+            k = idx
+            while k + 1 < len(code_lines) and k - idx < 6:
+                opened = sum(text.count(c) for c in "([{") - sum(text.count(c) for c in ")]}")
+                if text.strip() and opened <= 0 and not text.rstrip().endswith(("+", "\\", "=", "?", ":", "||", "&&", "??")):
+                    break
+                k += 1
+                text += "\n" + code_lines[k]
+            return text
+
         def taints_in(expr: str, depth: int = 0) -> List[Tuple[str, Optional[int]]]:
-            """All (via-text, root) pairs that make `expr` carry request input."""
             found: List[Tuple[str, Optional[int]]] = []
             expr = _strip_sanitized(expr)
-            # Calls to summarized functions count only through what their summary says flows
-            # out (returned parameters or returned request input); then their text is blanked.
             if depth < 3 and summaries:
                 spans: List[Tuple[int, int]] = []
-                for fname, cm in calls_in(expr):
-                    summ = summaries.get(fname)
+                for key, short, cm in calls_in(mod, expr):
+                    summ = summaries.get(key)
                     if not summ or any(a <= cm.start() < b for a, b in spans):
                         continue
                     args_text = _extract_args(expr, cm.end(), False, False)
                     spans.append((cm.start(), min(len(expr), cm.end() + len(args_text) + 1)))
                     if summ.returns_source:
-                        found.append((f" via the return value of `{fname}()`", None))
+                        found.append((f" via the return value of `{short}()`", None))
                     if summ.param_returns:
                         for i, arg in enumerate(_split_top_level(args_text)):
                             if i in summ.param_returns:
                                 for via, root in taints_in(arg, depth + 1):
-                                    found.append((f" via `{fname}()`{via}", root))
+                                    found.append((f" via `{short}()`{via}", root))
                 if spans:
                     chars = list(expr)
                     for a, b in spans:
@@ -1506,45 +1798,47 @@ def analyze_request_taint_full(
                     found = taints_in(args)
                     if not found:
                         if not in_function and REQUEST_SOURCE_RE.search(args):
-                            cleared.add((idx + 1, sink.rule_id))  # neutralized by a sanitizer or helper
+                            cleared.setdefault(mod.rel, set()).add((idx + 1, sink.rule_id))
                         continue
                     for via, root in found:
-                        hits.append((sink, idx, via, root, ()))
+                        hits.append((sink, mod.rel, idx, via, root, ()))
                     break
 
-            # 2) Calls to summarized functions whose parameters reach a sink.
-            for fname, cm in calls_in(ln):
-                summ = summaries.get(fname)
-                if summ and summ.param_sinks:
-                    if re.search(r"(?:function|def)\s*\*?\s*$", ln[: cm.start()]):
-                        continue  # the definition itself
-                    args_text = _extract_args(code, line_starts[idx] + cm.end(), False, False)
-                    after_close = line_starts[idx] + cm.end() + len(args_text) + 1
-                    if not python and re.match(r"\s*(?::[^{;=]+)?\{", code[after_close: after_close + 120]):
-                        continue  # a class method definition, not a call
-                    args = _split_top_level(args_text)
-                    fn = func_by_name[fname]
-                    bound: Dict[int, str] = {}
-                    for pos, arg in enumerate(args):
-                        kw = re.match(r"\s*([A-Za-z_]\w*)\s*=(?!=)(.*)$", arg, re.S) if python else None
-                        if kw and kw.group(1) in fn.param_labels:
-                            bound[fn.param_labels.index(kw.group(1))] = kw.group(2)
-                        else:
-                            bound.setdefault(pos, arg)
-                    for i, arg in bound.items():
-                        for sink, sink_line, label, chain in summ.param_sinks.get(i, []):
-                            through = _describe_chain(chain)
-                            for via, root in taints_in(arg):
-                                hits.append(
-                                    (
-                                        sink,
-                                        sink_line,
-                                        f" via `{fname}()` parameter `{label}`{through}"
-                                        f" (called with request input on line {idx + 1}){via}",
-                                        root,
-                                        (fname,) + chain,
-                                    )
+            # 2) Calls to summarized functions (here or imported) whose parameters reach a sink.
+            for key, short, cm in calls_in(mod, ln):
+                summ = summaries.get(key)
+                if not summ or not summ.param_sinks:
+                    continue
+                if re.search(r"(?:function|def)\s*\*?\s*$", ln[: cm.start()]):
+                    continue  # the definition itself
+                args_text = _extract_args(code, line_starts[idx] + cm.end(), False, False)
+                after_close = line_starts[idx] + cm.end() + len(args_text) + 1
+                if not python and re.match(r"\s*(?::[^{;=]+)?\{", code[after_close: after_close + 120]):
+                    continue  # a class method definition, not a call
+                fn = modules[key[0]].funcs[key[1]]
+                bound: Dict[int, str] = {}
+                for pos, arg in enumerate(_split_top_level(args_text)):
+                    kw = re.match(r"\s*([A-Za-z_]\w*)\s*=(?!=)(.*)$", arg, re.S) if python else None
+                    if kw and kw.group(1) in fn.param_labels:
+                        bound[fn.param_labels.index(kw.group(1))] = kw.group(2)
+                    else:
+                        bound.setdefault(pos, arg)
+                where = f"on line {idx + 1}"
+                for i, arg in bound.items():
+                    for sink, sink_file, sink_line, label, chain in summ.param_sinks.get(i, []):
+                        place = where if sink_file == mod.rel else f"in `{mod.rel}` {where}"
+                        for via, root in taints_in(arg):
+                            hits.append(
+                                (
+                                    sink,
+                                    sink_file,
+                                    sink_line,
+                                    f" via `{short}()` parameter `{label}`{_describe_chain(chain)}"
+                                    f" (called with request input {place}){via}",
+                                    root,
+                                    (short,) + chain,
                                 )
+                            )
 
             # 3) Returns (for function summaries).
             if in_function:
@@ -1591,7 +1885,6 @@ def analyze_request_taint_full(
             found_rhs = taints_in(rhs)
             for t in targets:
                 if found_rhs:
-                    # prefer real request input over parameter-derived taint
                     root = None if any(r is None for _, r in found_rhs) else found_rhs[0][1]
                     desc = f"assigned from request input on line {idx + 1}" if root is None else "derived from a parameter"
                     tainted[t] = (desc, root)
@@ -1599,79 +1892,93 @@ def analyze_request_taint_full(
                     del tainted[t]  # a fresh declaration with a clean value starts a new variable
         return hits, returned
 
-    # Function summaries via a worklist: when a summary changes, its callers are re-analyzed,
-    # so f -> g -> ... -> sink chains of any depth resolve. Budget caps pathological files.
-    def summarize(fn: _FuncInfo) -> _FuncSummary:
+    def summarize(key: FuncKey) -> _FuncSummary:
+        mod = modules[key[0]]
+        fn = mod.funcs[key[1]]
         initial: Dict[str, Taint] = {}
         for i, names in enumerate(fn.params):
             for nm in names:
                 initial[nm] = (f"parameter `{fn.param_labels[i]}` of `{fn.name}()`", i)
-        hits, returned = run(fn.start, fn.end, initial, True)
+        hits, returned = run(mod, fn.start, fn.end, initial, True)
         if fn.expr_body is not None:  # expression-bodied arrows return their expression
             for i, names in enumerate(fn.params):
                 if any(_name_re(nm).search(fn.expr_body) for nm in names):
                     returned.add(i)
             if REQUEST_SOURCE_RE.search(fn.expr_body):
                 returned.add(None)
-        param_sinks: Dict[int, List[Tuple[TaintSink, int, str, Tuple[str, ...]]]] = {}
-        for sink, line_idx, _via, root, chain in hits:
+        param_sinks: Dict[int, List[Tuple[TaintSink, str, int, str, Tuple[str, ...]]]] = {}
+        for sink, sink_file, line_idx, _via, root, chain in hits:
             if root is not None and fn.name not in chain:  # ignore recursion
-                entry = (sink, line_idx, fn.param_labels[root], chain)
+                entry = (sink, sink_file, line_idx, fn.param_labels[root], chain)
                 if entry not in param_sinks.setdefault(root, []):
                     param_sinks[root].append(entry)
         return _FuncSummary(param_sinks, {r for r in returned if r is not None}, None in returned)
 
     def summary_key(summ: _FuncSummary) -> Tuple[object, ...]:
         return (
-            tuple(sorted((i, tuple((e[0].rule_id, e[1]) for e in v)) for i, v in summ.param_sinks.items())),
+            tuple(sorted((i, tuple((e[0].rule_id, e[1], e[2]) for e in v)) for i, v in summ.param_sinks.items())),
             tuple(sorted(summ.param_returns)),
             summ.returns_source,
         )
 
-    callers: Dict[str, Set[str]] = {name: set() for name in func_by_name}
-    for fn in func_by_name.values():
-        region = "\n".join(code_lines[fn.start: fn.end + 1])
-        for name, _cm in calls_in(region):
-            if name != fn.name:
-                callers[name].add(fn.name)
-
-    worklist = list(reversed(list(func_by_name)))  # later definitions are often callees
+    # Worklist over every function in the relevant modules: when a summary changes, its callers
+    # (in any file) are re-analyzed, so chains of any depth and across files resolve.
+    all_keys: List[FuncKey] = [(rel, name) for rel in sorted(relevant) for name in modules[rel].funcs]
+    callers: Dict[FuncKey, Set[FuncKey]] = {key: set() for key in all_keys}
+    for key in all_keys:
+        mod = modules[key[0]]
+        fn = mod.funcs[key[1]]
+        region = "\n".join(mod.code_lines[fn.start: fn.end + 1])
+        for callee, _short, _cm in calls_in(mod, region):
+            if callee != key and callee in callers:
+                callers[callee].add(key)
+    worklist = list(reversed(all_keys))  # later definitions are often callees
     queued = set(worklist)
     budget = 20 * len(worklist) + 50
     while worklist and budget > 0:
         budget -= 1
-        name = worklist.pop(0)
-        queued.discard(name)
-        new_summary = summarize(func_by_name[name])
-        old_summary = summaries.get(name)
-        summaries[name] = new_summary
+        key = worklist.pop(0)
+        queued.discard(key)
+        new_summary = summarize(key)
+        old_summary = summaries.get(key)
+        summaries[key] = new_summary
         if old_summary is None or summary_key(old_summary) != summary_key(new_summary):
-            for caller in callers[name]:
+            for caller in callers[key]:
                 if caller not in queued:
                     worklist.append(caller)
                     queued.add(caller)
 
-    # Main pass over the whole file: only real request input (root None) is reported.
-    all_hits, _ = run(0, len(code_lines) - 1, {}, False)
+    # Main pass: modules where request input can start (it appears there, or the module calls a
+    # function that returns request input). Only real request input (root None) is reported.
     results: List[Finding] = []
-    seen_keys: Set[Tuple[int, str]] = set()
-    for sink, line_idx, via, root, _chain in all_hits:
-        if root is not None or (line_idx, sink.rule_id) in seen_keys:
+    seen_keys: Set[Tuple[str, int, str]] = set()
+    for rel in sorted(relevant):
+        mod = modules[rel]
+        if not mod.has_source and not any(
+            summaries.get(key) and summaries[key].returns_source for key, _s, _m in calls_in(mod, mod.code)
+        ):
             continue
-        seen_keys.add((line_idx, sink.rule_id))
-        results.append(
-            Finding(
-                severity=sink.severity,
-                category=sink.category,
-                rule_id=sink.rule_id,
-                file=rel,
-                line=line_idx + 1,
-                message=sink.message.format(via=via),
-                snippet=(lines[line_idx] if line_idx < len(lines) else "").strip()[:120],
+        hits, _ = run(mod, 0, len(mod.code_lines) - 1, {}, False)
+        for sink, sink_file, line_idx, via, root, _chain in hits:
+            if root is not None or (sink_file, line_idx, sink.rule_id) in seen_keys:
+                continue
+            seen_keys.add((sink_file, line_idx, sink.rule_id))
+            sink_lines = modules[sink_file].lines
+            results.append(
+                Finding(
+                    severity=sink.severity,
+                    category=sink.category,
+                    rule_id=sink.rule_id,
+                    file=sink_file,
+                    line=line_idx + 1,
+                    message=sink.message.format(via=via),
+                    snippet=(sink_lines[line_idx] if line_idx < len(sink_lines) else "").strip()[:120],
+                )
             )
-        )
-    reported = {(f.line, f.rule_id) for f in results}
-    return results, {key for key in cleared if key not in reported}
+    reported = {(f.file, f.line, f.rule_id) for f in results}
+    return results, {
+        rel: {k for k in keys if (rel, k[0], k[1]) not in reported} for rel, keys in cleared.items()
+    }
 
 
 def scan_repository(
@@ -1685,6 +1992,7 @@ def scan_repository(
     ext_counts: Counter[str] = Counter()
     brand_hex_counts: Counter[str] = Counter()
     visited_paths: List[str] = []
+    taint_inputs: List[Tuple[str, str, List[str], str]] = []
     total_files = 0
 
     for path in iter_repo_files(root, patterns):
@@ -1925,24 +2233,31 @@ def scan_repository(
             if len(findings) >= max_findings:
                 break
 
-        # Request-input variable tracking (drops hits a line rule already reported)
-        if len(findings) < max_findings and ext in TAINT_JS_EXTS | {".py"}:
-            already = {(f.line, f.rule_id) for f in findings if f.file == rel}
-            shell_lines = {f.line for f in findings if f.file == rel and f.rule_id in {"command-eval-sink", "ast-py-subprocess-shell"}}
-            taint_hits, cleared = analyze_request_taint_full(rel, content, lines, ext)
-            if cleared:
-                findings[:] = [f for f in findings if f.file != rel or (f.line, f.rule_id) not in cleared]
-                already = {(f.line, f.rule_id) for f in findings if f.file == rel}
-            for taint_hit in taint_hits:
-                if (taint_hit.line, taint_hit.rule_id) in already:
-                    continue
-                if taint_hit.rule_id == "shell-command-interpolation" and taint_hit.line in shell_lines:
-                    continue
-                findings.append(taint_hit)
-                if len(findings) >= max_findings:
-                    break
+        # Request-input tracking runs once over all files after this loop (it follows imports).
+        if ext in TAINT_JS_EXTS or ext == ".py":
+            taint_inputs.append((rel, content, lines, ext))
         if len(findings) >= max_findings:
             break
+
+    # Repository-wide request-input tracking (functions summarized across imports). A tracked
+    # hit replaces nothing: it is dropped where a line rule already reported the same line,
+    # and pattern-rule hits on lines the tracker proved clean are withdrawn.
+    if taint_inputs:
+        taint_hits, cleared_by_file = analyze_repository_taint(taint_inputs)
+        if cleared_by_file:
+            findings[:] = [f for f in findings if (f.line, f.rule_id) not in cleared_by_file.get(f.file, set())]
+        already = {(f.file, f.line, f.rule_id) for f in findings}
+        shell_lines = {
+            (f.file, f.line) for f in findings if f.rule_id in {"command-eval-sink", "ast-py-subprocess-shell"}
+        }
+        for taint_hit in taint_hits:
+            if len(findings) >= max_findings:
+                break
+            if (taint_hit.file, taint_hit.line, taint_hit.rule_id) in already:
+                continue
+            if taint_hit.rule_id == "shell-command-interpolation" and (taint_hit.file, taint_hit.line) in shell_lines:
+                continue
+            findings.append(taint_hit)
 
     findings.sort(key=lambda f: (SEVERITY_RANK.get(f.severity, 9), f.file, f.line))
 
