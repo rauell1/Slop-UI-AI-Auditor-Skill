@@ -38,7 +38,7 @@ skills/slop-ui-ai-auditor/
 │   ├── performance-and-seo-audit.md        # Core Web Vitals (LCP/CLS/INP), assets, fonts & SEO metadata
 │   └── ai-and-slop-audit.md                # Dead/duplicate fixes, no-ops, async timeouts & schema contracts
 └── scripts/
-    ├── scan_slop.py                        # Zero-dep Python 3.8+ AST, multi-line & cross-function request-input tracking pre-scanner (--watch/--fail-on)
+    ├── scan_slop.py                        # Zero-dep Python 3.8+ AST, multi-line & cross-file request-input tracking pre-scanner (--watch/--fail-on)
     ├── benchmark_scanner.py                # Automated Precision/Recall/F1 rule test & throughput benchmark suite
     └── verify_runtime.mjs                  # Zero-dep Node 18+ HTTP header, SEO, TTFB & optional Playwright verifier
 ```

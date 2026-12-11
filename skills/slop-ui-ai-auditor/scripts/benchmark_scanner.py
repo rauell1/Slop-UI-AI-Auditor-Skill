@@ -18,7 +18,7 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -36,6 +36,10 @@ class FixtureCase:
     expected_rule: Optional[str]
     content: str
     description: str
+    # Other files written next to `filename`, as (path, content) pairs, for cross-file cases.
+    extra_files: Tuple[Tuple[str, str], ...] = ()
+    # When set, the expected rule must be reported in this file (where the sink is).
+    expected_file: Optional[str] = None
 
 
 FIXTURES: List[FixtureCase] = [
@@ -602,6 +606,115 @@ FIXTURES: List[FixtureCase] = [
         content='import requests\nfrom flask import request\n\n\ndef status(url):\n    return requests.get("https://status.example.com", timeout=3).ok\n\n\ndef label(name):\n    return "fixed"\n\n\ndef view():\n    status(request.args["u"])\n    return open(label(request.args["n"])).read()\n',
         description='A parameter that never reaches the sink, and a helper returning a constant',
     ),
+    FixtureCase(
+        case_id='xfile-es-import',
+        category="Cross-File Tracking",
+        kind='must_catch',
+        filename='server/routes/proxy.ts',
+        expected_rule='ssrf-user-controlled-url',
+        content="import { loadRemote } from '../lib/remote';\n\nrouter.get('/proxy', async (req, res) => {\n  res.send(await loadRemote(req.query.url));\n});\n",
+        description='Request input passed to a helper imported from another file reaches fetch() there',
+        extra_files=(
+            ('server/lib/remote.ts', 'export async function loadRemote(target: string) {\n  return fetch(target, { signal: AbortSignal.timeout(5000) });\n}\n'),
+        ),
+        expected_file='server/lib/remote.ts',
+    ),
+    FixtureCase(
+        case_id='xfile-require',
+        category="Cross-File Tracking",
+        kind='must_catch',
+        filename='server/routes/files.js',
+        expected_rule='path-traversal-user-input',
+        content="const { readUpload } = require('../lib/files');\n\nrouter.get('/f', (req, res) => {\n  res.send(readUpload(req.params.name));\n});\n",
+        description='CommonJS require() of a helper whose parameter becomes a file path',
+        extra_files=(
+            ('server/lib/files.js', "const fs = require('fs');\n\nfunction readUpload(name) {\n  return fs.readFileSync('/srv/uploads/' + name);\n}\n\nmodule.exports = { readUpload };\n"),
+        ),
+        expected_file='server/lib/files.js',
+    ),
+    FixtureCase(
+        case_id='xfile-barrel-namespace',
+        category="Cross-File Tracking",
+        kind='must_catch',
+        filename='server/routes/login.ts',
+        expected_rule='open-redirect-user-input',
+        content="import * as nav from '@/lib';\n\nrouter.get('/done', (req, res) => {\n  nav.sendTo(res, req.query.next);\n});\n",
+        description='Namespace import through an @/ alias and an export * barrel',
+        extra_files=(
+            ('src/lib/index.ts', "export * from './nav';\n"),
+            ('src/lib/nav.ts', 'export function sendTo(res, target: string) {\n  res.redirect(target);\n}\n'),
+        ),
+        expected_file='src/lib/nav.ts',
+    ),
+    FixtureCase(
+        case_id='xfile-returned-input',
+        category="Cross-File Tracking",
+        kind='must_catch',
+        filename='server/routes/back.ts',
+        expected_rule='open-redirect-user-input',
+        content="import { nextUrl } from '../lib/params';\n\nrouter.get('/back', (req, res) => {\n  res.redirect(nextUrl(req));\n});\n",
+        description='A helper in another file returns request input that the caller redirects to',
+        extra_files=(
+            ('server/lib/params.ts', 'export function nextUrl(req) {\n  return req.query.next;\n}\n'),
+        ),
+        expected_file='server/routes/back.ts',
+    ),
+    FixtureCase(
+        case_id='xfile-py-from-import',
+        category="Cross-File Tracking",
+        kind='must_catch',
+        filename='app/views.py',
+        expected_rule='ssrf-user-controlled-url',
+        content='from flask import request\n\nfrom app.services.http import fetch_remote\n\n\ndef proxy():\n    return fetch_remote(request.args["url"])\n',
+        description='Python from-import of a helper whose parameter becomes an outbound URL',
+        extra_files=(
+            ('app/__init__.py', ''),
+            ('app/services/__init__.py', ''),
+            ('app/services/http.py', 'import requests\n\n\ndef fetch_remote(url):\n    return requests.get(url, timeout=5).text\n'),
+        ),
+        expected_file='app/services/http.py',
+    ),
+    FixtureCase(
+        case_id='xfile-py-module-alias',
+        category="Cross-File Tracking",
+        kind='must_catch',
+        filename='app/download.py',
+        expected_rule='path-traversal-user-input',
+        content='from flask import request\n\nfrom .services import storage as st\n\n\ndef download():\n    return st.read_file(request.form["name"])\n',
+        description='Relative import of a module, then a call through its alias',
+        extra_files=(
+            ('app/__init__.py', ''),
+            ('app/services/__init__.py', ''),
+            ('app/services/storage.py', 'import os\n\n\ndef read_file(name):\n    full = os.path.join("/srv", name)\n    with open(full) as fh:\n        return fh.read()\n'),
+        ),
+        expected_file='app/services/storage.py',
+    ),
+    FixtureCase(
+        case_id='safe-xfile-js',
+        category="Cross-File Tracking",
+        kind='must_ignore',
+        filename='server/routes/safe.ts',
+        expected_rule=None,
+        content="import { loadRemote, status } from '../lib/remote';\nimport { sendTo } from '../lib/nav';\n\nrouter.get('/s', async (req, res) => {\n  await loadRemote('https://static.example.com');\n  await status(req.query.url);\n  sendTo(res, req.query.next);\n});\n",
+        description='Imported helpers called with constants, or whose parameter never reaches a sink',
+        extra_files=(
+            ('server/lib/remote.ts', "export async function loadRemote(target: string) {\n  return fetch(target, { signal: AbortSignal.timeout(5000) });\n}\nexport async function status(url: string) {\n  return fetch('https://status.example.com', { signal: AbortSignal.timeout(1000) });\n}\n"),
+            ('server/lib/nav.ts', 'export function sendTo(res, target: string) {\n  res.json({ target });\n}\n'),
+        ),
+    ),
+    FixtureCase(
+        case_id='safe-xfile-py',
+        category="Cross-File Tracking",
+        kind='must_ignore',
+        filename='app/views.py',
+        expected_rule=None,
+        content='import requests\nfrom flask import request\n\nfrom app.util import label, ping\n\n\ndef view():\n    ping(request.args["u"])\n    return requests.get(label(request.args["n"]), timeout=3).text\n',
+        description='An imported helper that ignores its parameter, and one that returns a constant',
+        extra_files=(
+            ('app/__init__.py', ''),
+            ('app/util.py', 'import requests\n\n\ndef ping(url):\n    return requests.get("https://status.example.com", timeout=3).ok\n\n\ndef label(name):\n    return "https://fixed.example.com"\n'),
+        ),
+    ),
 ]
 
 
@@ -615,12 +728,21 @@ def run_accuracy_suite() -> Dict[str, object]:
             target = root / case.filename
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(case.content, encoding="utf-8")
+            for extra_path, extra_content in case.extra_files:
+                extra = root / extra_path
+                extra.parent.mkdir(parents=True, exist_ok=True)
+                extra.write_text(extra_content, encoding="utf-8")
 
             report = scan_slop.scan_repository(root)
             matched_rules = sorted({str(item["rule_id"]) for item in report["findings"]})
 
             if case.kind == "must_catch":
                 passed = case.expected_rule in matched_rules
+                if passed and case.expected_file:
+                    passed = any(
+                        item["rule_id"] == case.expected_rule and item["file"] == case.expected_file
+                        for item in report["findings"]
+                    )
                 if passed:
                     tp += 1
                 else:

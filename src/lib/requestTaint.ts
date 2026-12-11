@@ -1,12 +1,13 @@
 /**
- * Request-input variable tracking (browser mirror of `analyze_request_taint` in
+ * Request-input variable tracking (browser mirror of `analyze_repository_taint` in
  * skills/slop-ui-ai-auditor/scripts/scan_slop.py; keep the two in sync).
  *
  * Finds variables assigned from request input (`req.query`, `request.args`, ...),
  * follows them through further assignments in source order, and reports when one
  * reaches a risky call: outbound URL (SSRF), filesystem path, shell, CORS header or
  * redirect. Direct use of request input in those calls is reported too; the caller
- * drops hits a line rule already reported on the same line.
+ * drops hits a line rule already reported on the same line. Values are followed into
+ * functions in the same file and, through imports, in other files of the upload.
  */
 
 export interface TaintHit {
@@ -358,15 +359,19 @@ interface FuncInfo {
 }
 
 interface FuncSummary {
-  paramSinks: Map<number, { sink: TaintSink; line: number; label: string; chain: string[] }[]>;
+  paramSinks: Map<number, { sink: TaintSink; file: string; line: number; label: string; chain: string[] }[]>;
   paramReturns: Set<number>;
   returnsSource: boolean;
 }
 
-const CALL_TOKEN_RE = /(?:(?<![\w$.])|\b(?:this|self)\.)([A-Za-z_$][\w$]*)\s*\(/g;
+// `fn(`, `this.fn(`, `ns.fn(` and `pkg.mod.fn(` call sites (the full dotted name is group 1)
+const DOTTED_CALL_RE = /(?:(?<![\w$.])|\b(?:this|self)\.)([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/g;
 const JS_FUNC_DECL_RE = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/;
 const JS_FUNC_EXPR_RE =
   /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=\s*(?:async\s+)?(?:function\b[^(]*\(|\(|([A-Za-z_$][\w$]*)\s*=>)/;
+// `module.exports = function (...)`, `exports.name = (...) =>` and an anonymous `export default`
+const JS_EXPORTS_FUNC_RE =
+  /^\s*(?:module\.exports|(?:module\.)?exports\.([A-Za-z_$][\w$]*)|export\s+default)\s*=?\s*(?:async\s+)?(?:function\b\s*\*?\s*[A-Za-z_$]?[\w$]*\s*\(|\(|([A-Za-z_$][\w$]*)\s*=>)/;
 const JS_METHOD_RE = /^\s*(?:(?:public|private|protected|static|async|readonly|override)\s+)*([A-Za-z_$][\w$]*)\s*\(/;
 const JS_NOT_METHODS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'with', 'else', 'do', 'typeof', 'await', 'new']);
 const PY_DEF_HEAD_RE = /^(\s*)(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/;
@@ -403,8 +408,8 @@ function findJsFunctions(code: string, codeLines: string[], lineStarts: number[]
     if (m) {
       name = m[1];
       parenAt = m.index + m[0].length - 1;
-    } else if ((m = JS_FUNC_EXPR_RE.exec(ln))) {
-      name = m[1];
+    } else if ((m = JS_FUNC_EXPR_RE.exec(ln) ?? JS_EXPORTS_FUNC_RE.exec(ln))) {
+      name = m[1] ?? 'default';
       if (m[2]) {
         singleParam = m[2];
         singleParamAt = m.index + m[0].length - m[0].slice(m[0].lastIndexOf(m[2])).length;
@@ -490,69 +495,391 @@ function findPyFunctions(code: string, codeLines: string[], lineStarts: number[]
   return funcs;
 }
 
-interface TaintAnalysis {
+export interface TaintAnalysis {
   hits: TaintHit[];
   /** (line, ruleId) pairs where request input reaches a sink only through a sanitizer or a
    * helper whose summary shows it does not flow out: a plain pattern-rule hit there is a false positive. */
   cleared: Set<string>;
 }
 
+
+export interface RepoTaintHit extends TaintHit {
+  /** File holding the sink (it can differ from the file where the request input starts). */
+  file: string;
+}
+
+export interface RepoTaintAnalysis {
+  hits: RepoTaintHit[];
+  /** Per file: `line:ruleId` keys where a plain pattern-rule hit is a false positive. */
+  cleared: Map<string, Set<string>>;
+}
+
 type Taint = { desc: string; root: number | null }; // root null = real request input, i = parameter i
-type RawHit = { sink: TaintSink; line: number; via: string; root: number | null; chain: string[] };
+type RawHit = { sink: TaintSink; file: string; line: number; via: string; root: number | null; chain: string[] };
+type FuncKey = string; // `${module path}\u0000${function name}`
+
+const JS_IMPORT_FROM_RE = /^\s*import\s+(?!type\b)([^'"]+?)\s+from\s+['"]([^'"]+)['"]/;
+const JS_REQUIRE_RE = /^\s*(?:const|let|var)\s+(\{[^}]*\}|[A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/;
+const JS_REEXPORT_RE = /^\s*export\s+(\*|\{[^}]*\})\s+from\s+['"]([^'"]+)['"]/;
+const JS_DEFAULT_EXPORT_RE =
+  /^\s*(?:export\s+default\s+(?:async\s+)?(?:function\s*\*?\s*)?|module\.exports\s*=\s*)([A-Za-z_$][\w$]*)\s*(?:[;(]|$)/;
+const JS_EXPORTS_ALIAS_RE = /^\s*(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\s*;?\s*$/;
+const PY_FROM_IMPORT_RE = /^\s*from\s+(\.*[\w.]*)\s+import\s+(.+)$/;
+const PY_IMPORT_RE = /^\s*import\s+(.+)$/;
+const JS_RESOLVE_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
+const IDENT_RE = /^[A-Za-z_$][\w$]*$/;
+
+interface Module {
+  rel: string;
+  python: boolean;
+  content: string;
+  lines: string[];
+  code: string;
+  codeLines: string[];
+  lineStarts: number[];
+  funcs: Map<string, FuncInfo>;
+  imports: Map<string, [string, string]>; // local name -> [module, remote name]
+  namespaces: Map<string, string>; // local alias -> module
+  starExports: string[];
+  exportAlias: Map<string, string>; // exported name -> local function
+  hasSource: boolean;
+}
+
+export const posixNorm = (path: string): string => {
+  const parts: string[] = [];
+  for (const part of path.replace(/\\/g, '/').split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') parts.pop();
+    else parts.push(part);
+  }
+  return parts.join('/');
+};
+const dirOf = (path: string): string => {
+  const norm = posixNorm(path);
+  const cut = norm.lastIndexOf('/');
+  return cut === -1 ? '' : norm.slice(0, cut);
+};
+const joinPath = (...parts: string[]): string => posixNorm(parts.filter(Boolean).join('/'));
+
+function resolveJsSpec(importer: string, spec: string, known: Set<string>): string | null {
+  let bases: string[];
+  if (spec.startsWith('.')) bases = [joinPath(dirOf(importer), spec)];
+  else if (spec.startsWith('@/') || spec.startsWith('~/')) bases = [posixNorm(spec.slice(2)), posixNorm(`src/${spec.slice(2)}`)];
+  else if (spec.startsWith('/')) bases = [posixNorm(spec)];
+  else return null; // a package from node_modules
+  for (const base of bases) {
+    const candidates = [base, ...JS_RESOLVE_EXTS.map((e) => base + e), ...JS_RESOLVE_EXTS.map((e) => `${base}/index${e}`)];
+    if (/\.(?:js|mjs|cjs)$/.test(base)) {
+      // TypeScript ESM imports name the emitted .js file
+      const stem = base.slice(0, base.lastIndexOf('.'));
+      candidates.push(`${stem}.ts`, `${stem}.tsx`);
+    }
+    for (const cand of candidates) if (known.has(cand)) return cand;
+  }
+  return null;
+}
+
+function resolvePyModule(importer: string, module: string, known: Set<string>): string | null {
+  let roots: string[];
+  if (module.startsWith('.')) {
+    const dots = module.length - module.replace(/^\.+/, '').length;
+    let base = dirOf(importer);
+    for (let k = 0; k < dots - 1; k += 1) base = dirOf(base);
+    const rest = module.replace(/^\.+/, '');
+    roots = [rest ? joinPath(base, rest.replace(/\./g, '/')) : base];
+  } else {
+    const relPath = module.replace(/\./g, '/');
+    roots = [relPath];
+    // src/ layouts and imports relative to a parent package directory
+    let parent = dirOf(importer);
+    while (parent) {
+      roots.push(joinPath(parent, relPath));
+      parent = dirOf(parent);
+    }
+    roots.push(`src/${relPath}`);
+  }
+  for (const root of roots) {
+    const norm = posixNorm(root);
+    for (const cand of [`${norm}.py`, `${norm}/__init__.py`]) if (known.has(cand)) return cand;
+  }
+  return null;
+}
+
+/** Fill a module's import, namespace, re-export and export-alias tables. */
+function parseImports(mod: Module, known: Set<string>): void {
+  const { lines } = mod;
+  const keys = mod.python ? ['import'] : ['import', 'require', 'export'];
+  lines.forEach((raw, idx) => {
+    if (!keys.some((k) => raw.includes(k))) return;
+    let m: RegExpExecArray | null;
+    if (mod.python) {
+      if ((m = PY_FROM_IMPORT_RE.exec(raw))) {
+        let namesText = m[2];
+        let k = idx;
+        if (namesText.includes('(')) {
+          while (!namesText.includes(')') && k + 1 < lines.length && k - idx < 40) {
+            k += 1;
+            namesText += ` ${lines[k]}`;
+          }
+        }
+        namesText = namesText.split('#')[0].replace(/[()\\]/g, ' ');
+        const module = m[1];
+        const target = resolvePyModule(mod.rel, module, known);
+        for (const part of namesText.split(',')) {
+          const bits = part.trim().split(/\s+/).filter(Boolean);
+          if (!bits.length) continue;
+          if (bits[0] === '*') {
+            if (target) mod.starExports.push(target);
+            continue;
+          }
+          const remote = bits[0];
+          const local = bits.length >= 3 && bits[1] === 'as' ? bits[2] : remote;
+          const subSpec = module.replace(/\./g, '') ? `${module}.${remote}` : `${module}${remote}`;
+          const submodule = resolvePyModule(mod.rel, subSpec, known);
+          if (submodule && submodule !== target) mod.namespaces.set(local, submodule); // `from pkg import module`
+          else if (target) mod.imports.set(local, [target, remote]);
+        }
+        return;
+      }
+      if ((m = PY_IMPORT_RE.exec(raw)) && !raw.trimStart().startsWith('import (')) {
+        for (const part of m[1].split('#')[0].split(',')) {
+          const bits = part.trim().split(/\s+/).filter(Boolean);
+          if (!bits.length) continue;
+          const target = resolvePyModule(mod.rel, bits[0], known);
+          if (target) mod.namespaces.set(bits.length >= 3 && bits[1] === 'as' ? bits[2] : bits[0], target);
+        }
+      }
+      return;
+    }
+
+    if ((m = JS_IMPORT_FROM_RE.exec(raw))) {
+      const target = resolveJsSpec(mod.rel, m[2], known);
+      if (!target) return;
+      const clause = m[1].trim();
+      const ns = /\*\s+as\s+([A-Za-z_$][\w$]*)/.exec(clause);
+      if (ns) mod.namespaces.set(ns[1], target);
+      const named = /\{([^}]*)\}/.exec(clause);
+      if (named) {
+        for (const part of named[1].split(',')) {
+          const bits = part.replace(/\btype\s/g, ' ').trim().split(/\s+/).filter(Boolean);
+          if (!bits.length) continue;
+          mod.imports.set(bits.length >= 3 && bits[1] === 'as' ? bits[2] : bits[0], [target, bits[0]]);
+        }
+      }
+      const def = /^([A-Za-z_$][\w$]*)\s*(?:,|$)/.exec(clause);
+      if (def && !clause.startsWith('{') && !clause.startsWith('*')) mod.imports.set(def[1], [target, 'default']);
+      return;
+    }
+    if ((m = JS_REQUIRE_RE.exec(raw))) {
+      const target = resolveJsSpec(mod.rel, m[2], known);
+      if (!target) return;
+      const binding = m[1];
+      if (binding.startsWith('{')) {
+        for (let part of binding.slice(1, -1).split(',')) {
+          part = part.trim();
+          if (!part) continue;
+          const [remote, local] = part.includes(':') ? part.split(':', 2) : [part, part];
+          mod.imports.set(local.trim(), [target, remote.trim()]);
+        }
+      } else {
+        mod.namespaces.set(binding, target);
+        mod.imports.set(binding, [target, 'default']); // `const fn = require('./fn')` then fn(x)
+      }
+      return;
+    }
+    if ((m = JS_REEXPORT_RE.exec(raw))) {
+      const target = resolveJsSpec(mod.rel, m[2], known);
+      if (!target) return;
+      if (m[1] === '*') mod.starExports.push(target);
+      else {
+        for (const part of m[1].slice(1, -1).split(',')) {
+          const bits = part.trim().split(/\s+/).filter(Boolean);
+          if (!bits.length) continue;
+          mod.imports.set(bits.length >= 3 && bits[1] === 'as' ? bits[2] : bits[0], [target, bits[0]]);
+        }
+      }
+      return;
+    }
+    if ((m = JS_DEFAULT_EXPORT_RE.exec(raw)) && !['function', 'class', 'async'].includes(m[1])) {
+      mod.exportAlias.set('default', m[1]);
+      return;
+    }
+    if ((m = JS_EXPORTS_ALIAS_RE.exec(raw))) {
+      mod.exportAlias.set(m[1], m[2]);
+      return;
+    }
+    if ((m = /^\s*module\.exports\s*=\s*\{([^}]*)\}/.exec(raw))) {
+      for (const part of m[1].split(',')) {
+        const cut = part.indexOf(':');
+        const key = (cut === -1 ? part : part.slice(0, cut)).trim();
+        const val = (cut === -1 ? part : part.slice(cut + 1)).trim();
+        if (IDENT_RE.test(key) && IDENT_RE.test(val)) mod.exportAlias.set(key, val);
+      }
+    }
+  });
+}
+
+const extOf = (path: string): string => {
+  const base = path.slice(path.lastIndexOf('/') + 1);
+  const dot = base.lastIndexOf('.');
+  return dot === -1 ? '' : base.slice(dot).toLowerCase();
+};
 
 export function analyzeRequestTaint(content: string, ext: string): TaintHit[] {
   return analyzeRequestTaintFull(content, ext).hits;
 }
 
+/** Single-file entry point (multi-file scans use `analyzeRepositoryTaint`). */
 export function analyzeRequestTaintFull(content: string, ext: string): TaintAnalysis {
-  const python = ext === '.py';
-  const empty: TaintAnalysis = { hits: [], cleared: new Set() };
-  if (!python && !TAINT_JS_EXTS.includes(ext)) return empty;
-  if (!REQUEST_SOURCE_RE.test(content)) return empty;
-  const code = blankNonCode(content, python);
-  if (!REQUEST_SOURCE_RE.test(code)) return empty;
+  const path = `snippet${ext}`;
+  const result = analyzeRepositoryTaint([{ path, content }]);
+  return { hits: result.hits.filter((h) => h.file === path), cleared: result.cleared.get(path) ?? new Set() };
+}
 
-  const rawLines = content.split('\n');
-  const codeLines = code.split('\n');
-  const lineStarts = [0];
-  for (let k = 0; k < codeLines.length - 1; k += 1) lineStarts.push(lineStarts[k] + codeLines[k].length + 1);
-  const sinks = python ? PY_TAINT_SINKS : JS_TAINT_SINKS;
+/**
+ * Track request input across functions and files. A sink may sit in a different file from
+ * the request input that reaches it; each hit names the file holding the sink.
+ */
+export function analyzeRepositoryTaint(files: { path: string; content: string }[]): RepoTaintAnalysis {
+  const modules = new Map<string, Module>();
+  for (const { path, content } of files) {
+    const ext = extOf(path);
+    if (ext !== '.py' && !TAINT_JS_EXTS.includes(ext)) continue;
+    const rel = posixNorm(path);
+    modules.set(rel, {
+      rel,
+      python: ext === '.py',
+      content,
+      lines: content.split('\n'),
+      code: '',
+      codeLines: [],
+      lineStarts: [],
+      funcs: new Map(),
+      imports: new Map(),
+      namespaces: new Map(),
+      starExports: [],
+      exportAlias: new Map(),
+      hasSource: false,
+    });
+  }
+  const empty: RepoTaintAnalysis = { hits: [], cleared: new Map() };
+  if (!modules.size) return empty;
+  const known = new Set(modules.keys());
+  for (const mod of modules.values()) parseImports(mod, known);
 
-  const rhsFrom = (idx: number, first: string): string => {
-    let text = first;
-    let k = idx;
-    while (k + 1 < codeLines.length && k - idx < 6) {
-      const opened = (text.match(/[([{]/g) ?? []).length - (text.match(/[)\]}]/g) ?? []).length;
-      const trimmedEnd = text.trimEnd();
-      const continues = ['+', '\\', '=', '?', ':', '||', '&&', '??'].some((t) => trimmedEnd.endsWith(t));
-      if (text.trim() && opened <= 0 && !continues) break;
-      k += 1;
-      text += `\n${codeLines[k]}`;
+  // Only modules where request input appears, the modules that import them (they can call a
+  // helper returning request input), and everything those import can matter.
+  const targetsOf = (mod: Module) => [...[...mod.imports.values()].map(([t]) => t), ...mod.namespaces.values(), ...mod.starExports];
+  const importers = new Map<string, Set<string>>();
+  for (const mod of modules.values()) {
+    for (const t of targetsOf(mod)) {
+      if (!importers.has(t)) importers.set(t, new Set());
+      importers.get(t)!.add(mod.rel);
     }
-    return text;
+  }
+  const seeds = new Set<string>();
+  let stack = [...modules.values()].filter((m) => REQUEST_SOURCE_RE.test(m.content)).map((m) => m.rel);
+  while (stack.length) {
+    const rel = stack.pop()!;
+    if (seeds.has(rel)) continue;
+    seeds.add(rel);
+    stack.push(...(importers.get(rel) ?? []));
+  }
+  const relevant = new Set<string>();
+  stack = [...seeds];
+  while (stack.length) {
+    const rel = stack.pop()!;
+    if (relevant.has(rel)) continue;
+    relevant.add(rel);
+    stack.push(...targetsOf(modules.get(rel)!));
+  }
+  if (!relevant.size) return empty;
+  const relevantSorted = [...relevant].sort();
+
+  for (const rel of relevantSorted) {
+    const mod = modules.get(rel)!;
+    mod.code = blankNonCode(mod.content, mod.python);
+    mod.codeLines = mod.code.split('\n');
+    mod.lineStarts = [0];
+    for (let k = 0; k < mod.codeLines.length - 1; k += 1) mod.lineStarts.push(mod.lineStarts[k] + mod.codeLines[k].length + 1);
+    mod.hasSource = REQUEST_SOURCE_RE.test(mod.code);
+    const found = mod.python
+      ? findPyFunctions(mod.code, mod.codeLines, mod.lineStarts)
+      : findJsFunctions(mod.code, mod.codeLines, mod.lineStarts);
+    for (const fn of found.slice(0, 2000)) if (!mod.funcs.has(fn.name)) mod.funcs.set(fn.name, fn);
+  }
+
+  const keyOf = (rel: string, name: string): FuncKey => `${rel}\u0000${name}`;
+  const splitKey = (key: FuncKey): [string, string] => key.split('\u0000') as [string, string];
+
+  const resolveExport = (rel: string, name: string, depth = 0): FuncKey | null => {
+    const mod = modules.get(rel);
+    if (!mod || !relevant.has(rel) || depth > 6) return null;
+    const local = mod.exportAlias.get(name) ?? name;
+    if (mod.funcs.has(local)) return keyOf(rel, local);
+    const imp = mod.imports.get(local);
+    if (imp) {
+      const hit = resolveExport(imp[0], imp[1], depth + 1);
+      if (hit) return hit;
+    }
+    for (const star of mod.starExports) {
+      const hit = resolveExport(star, local, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
   };
 
-  const funcs = (python ? findPyFunctions(code, codeLines, lineStarts) : findJsFunctions(code, codeLines, lineStarts)).slice(0, 2000);
-  const funcByName = new Map<string, FuncInfo>();
-  for (const fn of funcs) if (!funcByName.has(fn.name)) funcByName.set(fn.name, fn);
-  const summaries = new Map<string, FuncSummary>();
-  const cleared = new Set<string>();
+  const resolveCall = (mod: Module, token: string): FuncKey | null => {
+    if (!token.includes('.')) {
+      if (mod.funcs.has(token)) return keyOf(mod.rel, token);
+      const imp = mod.imports.get(token);
+      return imp ? resolveExport(imp[0], imp[1]) : null;
+    }
+    const parts = token.split('.');
+    if ((parts[0] === 'this' || parts[0] === 'self') && parts.length === 2) {
+      return mod.funcs.has(parts[1]) ? keyOf(mod.rel, parts[1]) : null;
+    }
+    const prefix = parts.slice(0, -1).join('.');
+    const target = mod.namespaces.get(prefix);
+    return target ? resolveExport(target, parts[parts.length - 1]) : null;
+  };
 
-  const callsIn = (text: string): { name: string; start: number; end: number }[] => {
-    const out: { name: string; start: number; end: number }[] = [];
-    const re = new RegExp(CALL_TOKEN_RE.source, 'g');
+  type Call = { key: FuncKey; short: string; start: number; end: number };
+  const callsIn = (mod: Module, text: string): Call[] => {
+    const out: Call[] = [];
+    const re = new RegExp(DOTTED_CALL_RE.source, 'g');
     let cm: RegExpExecArray | null;
     while ((cm = re.exec(text)) !== null) {
-      if (funcByName.has(cm[1])) out.push({ name: cm[1], start: cm.index, end: cm.index + cm[0].length });
+      const key = resolveCall(mod, cm[1]);
+      if (key) out.push({ key, short: cm[1].split('.').pop()!, start: cm.index, end: cm.index + cm[0].length });
     }
     return out;
   };
 
-  /** Analyze lines [start, end]; return the hits and the roots that reach a `return`. */
-  const run = (start: number, end: number, initial: Map<string, Taint>, inFunction: boolean) => {
+  const summaries = new Map<FuncKey, FuncSummary>();
+  const cleared = new Map<string, Set<string>>();
+
+  /** Analyze lines [start, end] of `mod`; return the hits and the roots that reach a `return`. */
+  const run = (mod: Module, start: number, end: number, initial: Map<string, Taint>, inFunction: boolean) => {
+    const { python, code, codeLines, lineStarts, lines, content } = mod;
+    const sinks = python ? PY_TAINT_SINKS : JS_TAINT_SINKS;
     const tainted = new Map(initial);
     const hits: RawHit[] = [];
     const returned = new Set<number | null>();
+
+    const rhsFrom = (idx: number, first: string): string => {
+      let text = first;
+      let k = idx;
+      while (k + 1 < codeLines.length && k - idx < 6) {
+        const opened = (text.match(/[([{]/g) ?? []).length - (text.match(/[)\]}]/g) ?? []).length;
+        const trimmedEnd = text.trimEnd();
+        const continues = ['+', '\\', '=', '?', ':', '||', '&&', '??'].some((t) => trimmedEnd.endsWith(t));
+        if (text.trim() && opened <= 0 && !continues) break;
+        k += 1;
+        text += `\n${codeLines[k]}`;
+      }
+      return text;
+    };
 
     const taintsIn = (input: string, depth = 0): { via: string; root: number | null }[] => {
       const found: { via: string; root: number | null }[] = [];
@@ -560,16 +887,16 @@ export function analyzeRequestTaintFull(content: string, ext: string): TaintAnal
       // Calls to summarized functions count only through what their summary says flows out.
       if (depth < 3 && summaries.size) {
         const spans: [number, number][] = [];
-        for (const call of callsIn(expr)) {
-          const summ = summaries.get(call.name);
+        for (const call of callsIn(mod, expr)) {
+          const summ = summaries.get(call.key);
           if (!summ || spans.some(([a, b]) => a <= call.start && call.start < b)) continue;
           const argsText = extractArgs(expr, call.end, false, false);
           spans.push([call.start, Math.min(expr.length, call.end + argsText.length + 1)]);
-          if (summ.returnsSource) found.push({ via: ` via the return value of \`${call.name}()\``, root: null });
+          if (summ.returnsSource) found.push({ via: ` via the return value of \`${call.short}()\``, root: null });
           if (summ.paramReturns.size) {
             splitTopLevel(argsText).forEach((arg, i) => {
               if (!summ.paramReturns.has(i)) return;
-              for (const t of taintsIn(arg, depth + 1)) found.push({ via: ` via \`${call.name}()\`${t.via}`, root: t.root });
+              for (const t of taintsIn(arg, depth + 1)) found.push({ via: ` via \`${call.short}()\`${t.via}`, root: t.root });
             });
           }
         }
@@ -592,7 +919,7 @@ export function analyzeRequestTaintFull(content: string, ext: string): TaintAnal
         tainted.clear();
         continue;
       }
-      const raw = rawLines[idx] ?? '';
+      const raw = lines[idx] ?? '';
 
       // 1) Sinks on this line, with the taint state before this line's assignment.
       for (const sink of sinks) {
@@ -609,38 +936,45 @@ export function analyzeRequestTaintFull(content: string, ext: string): TaintAnal
           if (sink.skipIfRaw && sink.skipIfRaw.test(content.slice(argsStart, argsStart + args.length))) continue;
           const found = taintsIn(args);
           if (!found.length) {
-            if (!inFunction && REQUEST_SOURCE_RE.test(args)) cleared.add(`${idx + 1}:${sink.ruleId}`);
+            if (!inFunction && REQUEST_SOURCE_RE.test(args)) {
+              if (!cleared.has(mod.rel)) cleared.set(mod.rel, new Set());
+              cleared.get(mod.rel)!.add(`${idx + 1}:${sink.ruleId}`);
+            }
             continue;
           }
-          for (const t of found) hits.push({ sink, line: idx, via: t.via, root: t.root, chain: [] });
+          for (const t of found) hits.push({ sink, file: mod.rel, line: idx, via: t.via, root: t.root, chain: [] });
           reported = true;
         }
       }
 
-      // 2) Calls to summarized functions whose parameters reach a sink.
-      for (const call of callsIn(ln)) {
-        const summ = summaries.get(call.name);
+      // 2) Calls to summarized functions (here or imported) whose parameters reach a sink.
+      for (const call of callsIn(mod, ln)) {
+        const summ = summaries.get(call.key);
         if (!summ || !summ.paramSinks.size) continue;
         if (/(?:function|def)\s*\*?\s*$/.test(ln.slice(0, call.start))) continue; // the definition itself
         const argsText = extractArgs(code, lineStarts[idx] + call.end, false, false);
         const afterClose = lineStarts[idx] + call.end + argsText.length + 1;
         if (!python && /^\s*(?::[^{;=]+)?\{/.test(code.slice(afterClose, afterClose + 120))) continue; // a method definition
-        const fn = funcByName.get(call.name)!;
+        const [calleeRel, calleeName] = splitKey(call.key);
+        const fn = modules.get(calleeRel)!.funcs.get(calleeName)!;
         const bound = new Map<number, string>();
         splitTopLevel(argsText).forEach((arg, pos) => {
           const kw = python ? /^\s*([A-Za-z_]\w*)\s*=(?!=)([\s\S]*)$/.exec(arg) : null;
           if (kw && fn.paramLabels.includes(kw[1])) bound.set(fn.paramLabels.indexOf(kw[1]), kw[2]);
           else if (!bound.has(pos)) bound.set(pos, arg);
         });
+        const where = `on line ${idx + 1}`;
         for (const [i, arg] of bound) {
           for (const entry of summ.paramSinks.get(i) ?? []) {
+            const place = entry.file === mod.rel ? where : `in \`${mod.rel}\` ${where}`;
             for (const t of taintsIn(arg)) {
               hits.push({
                 sink: entry.sink,
+                file: entry.file,
                 line: entry.line,
-                via: ` via \`${call.name}()\` parameter \`${entry.label}\`${describeChain(entry.chain)} (called with request input on line ${idx + 1})${t.via}`,
+                via: ` via \`${call.short}()\` parameter \`${entry.label}\`${describeChain(entry.chain)} (called with request input ${place})${t.via}`,
                 root: t.root,
-                chain: [call.name, ...entry.chain],
+                chain: [call.short, ...entry.chain],
               });
             }
           }
@@ -671,7 +1005,7 @@ export function analyzeRequestTaintFull(content: string, ext: string): TaintAnal
             if (!part) continue;
             let alias = part.includes(':') ? part.slice(part.indexOf(':') + 1) : part;
             alias = alias.split('=')[0].trim();
-            if (/^[A-Za-z_$][\w$]*$/.test(alias)) targets.push(alias);
+            if (IDENT_RE.test(alias)) targets.push(alias);
           }
           rhs = rhsFrom(idx, m[2]);
           isDecl = true;
@@ -699,12 +1033,15 @@ export function analyzeRequestTaintFull(content: string, ext: string): TaintAnal
     return { hits, returned };
   };
 
-  const summarize = (fn: FuncInfo): FuncSummary => {
+  const summarize = (key: FuncKey): FuncSummary => {
+    const [rel, name] = splitKey(key);
+    const mod = modules.get(rel)!;
+    const fn = mod.funcs.get(name)!;
     const initial = new Map<string, Taint>();
     fn.params.forEach((names, i) => {
       for (const nm of names) initial.set(nm, { desc: `parameter \`${fn.paramLabels[i]}\` of \`${fn.name}()\``, root: i });
     });
-    const { hits, returned } = run(fn.start, fn.end, initial, true);
+    const { hits, returned } = run(mod, fn.start, fn.end, initial, true);
     if (fn.exprBody !== undefined) {
       fn.params.forEach((names, i) => {
         if (names.some((nm) => nameRe(nm).test(fn.exprBody!))) returned.add(i);
@@ -716,8 +1053,12 @@ export function analyzeRequestTaintFull(content: string, ext: string): TaintAnal
       if (h.root === null || h.chain.includes(fn.name)) continue; // ignore recursion
       const list = paramSinks.get(h.root) ?? [];
       const label = fn.paramLabels[h.root];
-      if (!list.some((e) => e.sink === h.sink && e.line === h.line && e.label === label && e.chain.join() === h.chain.join())) {
-        list.push({ sink: h.sink, line: h.line, label, chain: h.chain });
+      if (
+        !list.some(
+          (e) => e.sink === h.sink && e.file === h.file && e.line === h.line && e.label === label && e.chain.join() === h.chain.join(),
+        )
+      ) {
+        list.push({ sink: h.sink, file: h.file, line: h.line, label, chain: h.chain });
       }
       paramSinks.set(h.root, list);
     }
@@ -728,31 +1069,35 @@ export function analyzeRequestTaintFull(content: string, ext: string): TaintAnal
 
   const summaryKey = (s: FuncSummary) =>
     JSON.stringify([
-      [...s.paramSinks.entries()].map(([i, v]) => [i, v.map((e) => [e.sink.ruleId, e.line])]).sort(),
+      [...s.paramSinks.entries()].map(([i, v]) => [i, v.map((e) => [e.sink.ruleId, e.file, e.line])]).sort(),
       [...s.paramReturns].sort(),
       s.returnsSource,
     ]);
 
-  // Function summaries via a worklist: when a summary changes, its callers are re-analyzed,
-  // so f -> g -> ... -> sink chains of any depth resolve. A budget caps pathological files.
-  const callers = new Map<string, Set<string>>();
-  for (const name of funcByName.keys()) callers.set(name, new Set());
-  for (const fn of funcByName.values()) {
-    const region = codeLines.slice(fn.start, fn.end + 1).join('\n');
-    for (const call of callsIn(region)) if (call.name !== fn.name) callers.get(call.name)!.add(fn.name);
+  // Worklist over every function in the relevant modules: when a summary changes, its callers
+  // (in any file) are re-analyzed, so chains of any depth and across files resolve.
+  const allKeys: FuncKey[] = [];
+  for (const rel of relevantSorted) for (const name of modules.get(rel)!.funcs.keys()) allKeys.push(keyOf(rel, name));
+  const callers = new Map<FuncKey, Set<FuncKey>>(allKeys.map((k) => [k, new Set<FuncKey>()]));
+  for (const key of allKeys) {
+    const [rel, name] = splitKey(key);
+    const mod = modules.get(rel)!;
+    const fn = mod.funcs.get(name)!;
+    const region = mod.codeLines.slice(fn.start, fn.end + 1).join('\n');
+    for (const call of callsIn(mod, region)) if (call.key !== key) callers.get(call.key)?.add(key);
   }
-  const worklist = [...funcByName.keys()].reverse(); // later definitions are often callees
+  const worklist = [...allKeys].reverse(); // later definitions are often callees
   const queued = new Set(worklist);
   let budget = 20 * worklist.length + 50;
   while (worklist.length && budget > 0) {
     budget -= 1;
-    const name = worklist.shift()!;
-    queued.delete(name);
-    const next = summarize(funcByName.get(name)!);
-    const prev = summaries.get(name);
-    summaries.set(name, next);
+    const key = worklist.shift()!;
+    queued.delete(key);
+    const next = summarize(key);
+    const prev = summaries.get(key);
+    summaries.set(key, next);
     if (!prev || summaryKey(prev) !== summaryKey(next)) {
-      for (const caller of callers.get(name) ?? []) {
+      for (const caller of callers.get(key) ?? []) {
         if (!queued.has(caller)) {
           worklist.push(caller);
           queued.add(caller);
@@ -761,23 +1106,32 @@ export function analyzeRequestTaintFull(content: string, ext: string): TaintAnal
     }
   }
 
-  // Main pass over the whole file: only real request input (root null) is reported.
-  const { hits: allHits } = run(0, codeLines.length - 1, new Map(), false);
-  const hits: TaintHit[] = [];
+  // Main pass: modules where request input can start (it appears there, or the module calls a
+  // function that returns request input). Only real request input (root null) is reported.
+  const hits: RepoTaintHit[] = [];
   const seen = new Set<string>();
-  for (const h of allHits) {
-    const key = `${h.line + 1}:${h.sink.ruleId}`;
-    if (h.root !== null || seen.has(key)) continue;
-    seen.add(key);
-    hits.push({
-      ruleId: h.sink.ruleId,
-      severity: h.sink.severity,
-      category: 'Security & API',
-      line: h.line + 1,
-      message: h.sink.message.replace('{via}', h.via),
-      remediation: h.sink.remediation,
-    });
+  for (const rel of relevantSorted) {
+    const mod = modules.get(rel)!;
+    if (!mod.hasSource && !callsIn(mod, mod.code).some((c) => summaries.get(c.key)?.returnsSource)) continue;
+    const { hits: allHits } = run(mod, 0, mod.codeLines.length - 1, new Map(), false);
+    for (const h of allHits) {
+      const key = `${h.file}\u0000${h.line + 1}:${h.sink.ruleId}`;
+      if (h.root !== null || seen.has(key)) continue;
+      seen.add(key);
+      hits.push({
+        file: h.file,
+        ruleId: h.sink.ruleId,
+        severity: h.sink.severity,
+        category: 'Security & API',
+        line: h.line + 1,
+        message: h.sink.message.replace('{via}', h.via),
+        remediation: h.sink.remediation,
+      });
+    }
   }
-  for (const key of seen) cleared.delete(key);
+  for (const key of seen) {
+    const [file, lineRule] = key.split('\u0000');
+    cleared.get(file)?.delete(lineRule);
+  }
   return { hits, cleared };
 }
