@@ -27,7 +27,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "bench": "python3 skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py"
+    "bench": "python3 skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py",
+    "bench:web": "tsx scripts/run-browser-bench.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",

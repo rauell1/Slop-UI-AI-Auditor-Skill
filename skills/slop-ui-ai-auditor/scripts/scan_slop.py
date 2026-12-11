@@ -8,9 +8,12 @@ Zero third-party dependencies (Python 3.8+ standard library only).
 
 Usage:
     python3 scan_slop.py [repo_root]
-        [--format markdown|json]
+        [--format markdown|json|sarif]
+        [--output <path>]
         [--fail-on none|critical|high|medium|low]
         [--exclude <glob>]...
+        [--baseline <path>] [--write-baseline <path>]
+        [--jobs N]
         [--watch] [--interval 2.0]
         [--max-findings 250]
 """
@@ -19,7 +22,9 @@ from __future__ import annotations
 
 import argparse
 import ast
+import concurrent.futures
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -226,6 +231,26 @@ DOMAIN_KEYWORDS: Dict[str, Tuple[str, Tuple[str, ...]]] = {
 
 HEX_COLOR_RE = re.compile(r"#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b")
 SEVERITY_RANK = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
+SLOP_IGNORE_RE = re.compile(r"(?://|#)\s*slop-ignore:\s*([a-z0-9-]+)[ \t]+(\S.*)$", re.IGNORECASE)
+
+
+def extract_inline_ignores(lines: List[str], content: str = "") -> Dict[int, Dict[str, str]]:
+    """Parse `// slop-ignore: <rule-id> <reason>` and `# slop-ignore: <rule-id> <reason>` comments.
+    A non-empty reason after the rule id is required; comments without a reason do not suppress."""
+    if content and "slop-ignore:" not in content.lower():
+        return {}
+    ignores: Dict[int, Dict[str, str]] = {}
+    for line_no, raw in enumerate(lines, start=1):
+        if "slop-ignore:" not in raw.lower():
+            continue
+        m = SLOP_IGNORE_RE.search(raw)
+        if not m:
+            continue
+        reason = m.group(2).strip()
+        if not reason:
+            continue
+        ignores.setdefault(line_no, {})[m.group(1).lower()] = reason
+    return ignores
 
 
 @dataclass
@@ -237,6 +262,14 @@ class Finding:
     line: int
     message: str
     snippet: str
+    trace: Optional[List[Dict[str, object]]] = None
+
+
+def serialize_finding(f: Finding) -> Dict[str, object]:
+    data = asdict(f)
+    if not data.get("trace"):
+        data.pop("trace", None)
+    return data
 
 
 @dataclass(frozen=True)
@@ -494,6 +527,43 @@ LINE_RULES: List[PatternRule] = [
     ),
 ]
 
+_LINE_RULE_HINTS: Dict[str, Tuple[Tuple[str, ...], bool]] = {
+    "secret-literal": (("sk-", "AIza", "ghp_", "AKIA"), False),
+    "client-secret-env": (("VITE_", "NEXT_PUBLIC_", "PUBLIC_", "REACT_APP_"), False),
+    "sql-string-interpolation": ((".query", ".execute", ".raw", " from ", "insert into", " set "), True),
+    "shell-command-interpolation": (("exec(", "exec "), False),
+    "path-traversal-user-input": (("req.", "request."), False),
+    "ssrf-user-controlled-url": (("req.", "request."), False),
+    "reflected-cors-origin": (("access-control-allow-origin", "origin", "supports_credentials"), True),
+    "command-eval-sink": (("eval(", "eval ", "new Function", "execSync", "child_process", "os.system", "shell"), False),
+    "hardcoded-auth-secret-fallback": (("JWT_SECRET", "SESSION_SECRET", "AUTH_SECRET", "COOKIE_SECRET"), False),
+    "wildcard-cors": (("Access-Control-Allow-Origin", "cors(", "origin:", "origin :"), False),
+    "dangerous-html": (("dangerouslySetInnerHTML", "v-html", "{@html", "innerHTML", "document.write"), False),
+    "unsafe-js-url": (("javascript:",), True),
+    "localstorage-token": (("localstorage.setitem", "sessionstorage.setitem"), True),
+    "tls-verification-disabled": (("NODE_TLS_REJECT_UNAUTHORIZED", "rejectUnauthorized", "verify"), False),
+    "empty-catch": (("catch", "except"), False),
+    "stale-model-id": (("gpt-3.5-turbo", "text-davinci-", "gemini-1.0-", "gemini-pro", "claude-2", "claude-instant-"), False),
+    "noop-handler": (("={", "= {"), False),
+    "type-escape-hatch": (("as any", "@ts-ignore", "@ts-nocheck", "type:"), False),
+    "todo-stub": (("todo", "fixme", "hack", "xxx", "notimplementederror", "not implemented"), True),
+    "placeholder-copy": (("lorem", "coming soon", "mock_", "dummy_", "fake_", "placeholder.com"), True),
+    "focus-outline-removed": (("outline-none",), False),
+    "browser-alert-dialog": (("window.alert", "window.confirm", "window.prompt"), False),
+    "img-missing-alt": (("<img",), True),
+    "render-blocking-script": (("<script",), True),
+}
+
+_LINE_RULE_PRECHECKS: List[Tuple[PatternRule, Pattern[str], Tuple[str, ...], bool]] = [
+    (
+        rule,
+        re.compile(rule.pattern.pattern, rule.pattern.flags | re.MULTILINE),
+        _LINE_RULE_HINTS.get(rule.rule_id, ((), False))[0],
+        _LINE_RULE_HINTS.get(rule.rule_id, ((), False))[1],
+    )
+    for rule in LINE_RULES
+]
+
 
 def load_ignore_patterns(root: Path, cli_excludes: List[str]) -> List[str]:
     patterns: List[str] = list(cli_excludes)
@@ -698,13 +768,21 @@ def detect_project_metadata(root: Path) -> Dict[str, object]:
     }
 
 
+_NON_NEWLINE_RE = re.compile(r"[^\n]")
+_JS_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/|(?<![:\\])//[^\n]*")
+
+
+def _blank_slice(text: str) -> str:
+    if not text:
+        return ""
+    if "\n" not in text:
+        return " " * len(text)
+    return _NON_NEWLINE_RE.sub(" ", text)
+
+
 def _strip_js_comments(source: str) -> str:
     """Replace JS/TS comments with spaces while preserving line numbers."""
-    def _blank_match(match: re.Match[str]) -> str:
-        text = match.group(0)
-        return "".join("\n" if ch == "\n" else " " for ch in text)
-
-    return re.sub(r"/\*[\s\S]*?\*/|(?<![:\\])//[^\n]*", _blank_match, source)
+    return _JS_COMMENT_RE.sub(lambda match: _blank_slice(match.group(0)), source)
 
 
 PY_SQL_TEXT_RE = re.compile(r"\b" + SQL_STATEMENT, re.IGNORECASE)
@@ -905,66 +983,132 @@ MULTILINE_NOOP_HANDLER_RE = re.compile(
 )
 
 
+_JSX_ON_HANDLER_HINT_RE = re.compile(r"\bon[A-Z][A-Za-z]+\s*=\s*\{")
+
+
 def analyze_js_ts_multiline(rel: str, content: str, lines: List[str]) -> List[Finding]:
     """Detect multi-line silent catches and no-op handlers after stripping comments."""
+    has_catch = "catch" in content
+    has_jsx_on = (
+        "=>" in content
+        and "on" in content
+        and "={" in content
+        and bool(_JSX_ON_HANDLER_HINT_RE.search(content))
+    )
+    if not has_catch and not has_jsx_on:
+        return []
     hits: List[Finding] = []
-    cleaned = _strip_js_comments(content)
+    cleaned = _strip_js_comments(content) if ("//" in content or "/*" in content) else content
 
-    for match in MULTILINE_SILENT_CATCH_RE.finditer(cleaned):
-        line_no = cleaned.count("\n", 0, match.start()) + 1
-        snippet = lines[line_no - 1].strip()[:120] if 1 <= line_no <= len(lines) else "catch { }"
-        hits.append(
-            Finding(
-                severity="High",
-                category="AI Slop",
-                rule_id="multiline-silent-catch",
-                file=rel,
-                line=line_no,
-                message="Multi-line empty `catch` block silently swallows failures; log, recover, or rethrow",
-                snippet=snippet,
+    if has_catch:
+        for match in MULTILINE_SILENT_CATCH_RE.finditer(cleaned):
+            line_no = cleaned.count("\n", 0, match.start()) + 1
+            snippet = lines[line_no - 1].strip()[:120] if 1 <= line_no <= len(lines) else "catch { }"
+            hits.append(
+                Finding(
+                    severity="High",
+                    category="AI Slop",
+                    rule_id="multiline-silent-catch",
+                    file=rel,
+                    line=line_no,
+                    message="Multi-line empty `catch` block silently swallows failures; log, recover, or rethrow",
+                    snippet=snippet,
+                )
             )
-        )
 
-    for match in MULTILINE_NOOP_HANDLER_RE.finditer(cleaned):
-        line_no = cleaned.count("\n", 0, match.start()) + 1
-        snippet = lines[line_no - 1].strip()[:120] if 1 <= line_no <= len(lines) else "onClick={() => { }}"
-        hits.append(
-            Finding(
-                severity="Medium",
-                category="AI Slop",
-                rule_id="multiline-noop-handler",
-                file=rel,
-                line=line_no,
-                message="Multi-line no-op JSX event handler; wire real behavior or remove dead control",
-                snippet=snippet,
+    if has_jsx_on:
+        for match in MULTILINE_NOOP_HANDLER_RE.finditer(cleaned):
+            line_no = cleaned.count("\n", 0, match.start()) + 1
+            snippet = lines[line_no - 1].strip()[:120] if 1 <= line_no <= len(lines) else "onClick={() => { }}"
+            hits.append(
+                Finding(
+                    severity="Medium",
+                    category="AI Slop",
+                    rule_id="multiline-noop-handler",
+                    file=rel,
+                    line=line_no,
+                    message="Multi-line no-op JSX event handler; wire real behavior or remove dead control",
+                    snippet=snippet,
+                )
             )
-        )
 
     return hits
 
 
 # ---------------------------------------------------------------------------
-# Request-input variable tracking (lightweight, per-file, flow-ordered taint)
+# Request-input variable tracking (lightweight, repository-wide taint engine)
 # ---------------------------------------------------------------------------
 # Finds variables assigned from request input (`req.query`, `request.args`, ...),
-# follows them through further assignments, and reports when one reaches a risky
-# call (outbound URL, filesystem path, shell, CORS header, redirect). Direct use
-# of request input in those calls is reported too, so the line rules and this
-# pass agree; duplicates on the same line are dropped by the caller.
+# follows them through assignments, single-line arrows, callbacks, `res.locals`,
+# function parameters, class instances, return values, and cross-file imports
+# (ES, CommonJS, Python, tsconfig paths, workspace packages) into 11 sink classes.
 
 TAINT_JS_EXTS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
 
 REQUEST_SOURCE_RE = re.compile(
     r"(?<![\w$.])(?:req|request|ctx(?:\.request)?)\s*\.\s*"
-    r"(?:query|params|body|headers|cookies|args|form|values|json|files|data|GET|POST|FILES|COOKIES|"
-    r"get_json|query_params|path_params)\b"
-    r"|(?<![\w$.])event\.(?:body|queryStringParameters|pathParameters)\b"
+    r"(?:query|params|body|headers|header|cookies|args|form|formData|values|json|files|data|GET|POST|FILES|COOKIES|META|"
+    r"get_json|query_params|path_params|get|ip|originalUrl|url|nextUrl)\b"
+    r"|(?<![\w$.])event\s*(?:\.(?:body|queryStringParameters|pathParameters|headers)\b"
+    r"|\[\s*[\"'](?:body|queryStringParameters|pathParameters|headers)[\"']\s*\]"
+    r"|\.get\s*\(\s*[\"'](?:body|queryStringParameters|pathParameters|headers)[\"'])"
     r"|\bsearchParams\.get\s*\("
 )
 
+PARAM_SOURCE_HINT_RE = re.compile(
+    r"@(?:Query|Param|Body|Headers|Req)\s*\("
+    r"|@\w*(?:app|router)\.(?:get|post|put|patch|delete|head|options|api_route)\s*\("
+    r"|\bexport\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b"
+    r"|\bexport\s+default\s+(?:async\s+)?function\b[\s\S]{0,160}\b(?:params|searchParams)\b"
+    r"|\bdef\s+\w+\s*\(\s*(?:self\s*,\s*)?request\b"
+)
+_FAST_REQUEST_PRECHECK_RE = re.compile(
+    r"\b(?:req|request|ctx(?:\.request)?)\s*\.\s*"
+    r"(?:query|params|body|headers|header|cookies|args|form|formData|values|json|files|data|GET|POST|FILES|COOKIES|META|"
+    r"get_json|query_params|path_params|get|ip|originalUrl|url|nextUrl)\b"
+    r"|\bevent\s*(?:\.(?:body|queryStringParameters|pathParameters|headers)\b|\[\s*[\"']|\.get\s*\(\s*[\"'])"
+    r"|\bsearchParams\.get\s*\("
+)
+_FAST_JS_PARAM_HINT_RE = re.compile(
+    r"@(?:Query|Param|Body|Headers|Req)\s*\("
+    r"|\bexport\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b"
+    r"|\bexport\s+default\s+(?:async\s+)?function\b"
+)
+
+LAMBDA_EVENT_KEYS = {"body", "queryStringParameters", "pathParameters", "headers"}
+NEST_PARAM_DECORATOR_RE = re.compile(r"@(?:Query|Param|Body|Headers|Req)\s*\(")
+NEXT_ROUTE_HANDLER_RE = re.compile(r"^\s*export\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b")
+NEXT_PAGE_COMPONENT_RE = re.compile(r"^\s*export\s+default\s+(?:async\s+)?function\b")
+FASTAPI_ROUTE_METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "api_route"}
+DJANGO_HINT_RE = re.compile(
+    r"\b(?:django|HttpResponse|HttpResponseRedirect|JsonResponse|render|request\.(?:GET|POST|META|body))\b"
+)
+FASTAPI_SKIP_PARAMS = {"self", "cls", "request", "response", "background_tasks"}
+FASTAPI_SKIP_TYPES = {"Request", "Response", "BackgroundTasks", "Session", "AsyncSession", "WebSocket"}
+REQ_IP_RE = re.compile(r"(?<![\w$.])(?:req|request)\.ip\b")
+NON_IP_SOURCE_RE = re.compile(
+    r"(?<![\w$.])(?:req|request|ctx(?:\.request)?)\s*\.\s*"
+    r"(?:query|params|body|headers|header|cookies|args|form|formData|values|json|files|data|GET|POST|FILES|COOKIES|META|"
+    r"get_json|query_params|path_params|get|originalUrl|url|nextUrl)\b"
+    r"|(?<![\w$.])event\s*(?:\.(?:body|queryStringParameters|pathParameters|headers)\b"
+    r"|\[\s*[\"'](?:body|queryStringParameters|pathParameters|headers)[\"']\s*\]"
+    r"|\.get\s*\(\s*[\"'](?:body|queryStringParameters|pathParameters|headers)[\"'])"
+    r"|\bsearchParams\.get\s*\("
+)
+
+
+def _lower_severity(sev: str) -> str:
+    if sev == "Critical":
+        return "High"
+    if sev == "High":
+        return "Medium"
+    return "Low"
+
+
 SANITIZER_RE = re.compile(
     r"(?<![\w$])(?:path\.basename|os\.path\.basename|secure_filename|parseInt|parseFloat|Number|int|float|bool|"
-    r"encodeURIComponent|quote|shlex\.quote|uuid\.UUID|is[A-Z_]\w*|validate\w*|sanitize\w*|allow\w*|ALLOW\w*|"
+    r"encodeURIComponent|quote|shlex\.quote|uuid\.UUID|DOMPurify\.sanitize|bleach\.clean|html\.escape|markupsafe\.escape|"
+    r"(?:[\w$.]+\.)?escape(?:Html|HTML|Attr|Xml|String)?|is[A-Z_]\w*|validate\w*|sanitize\w*|allow\w*|ALLOW\w*|"
     r"\w*[sS]chema\.(?:safe)?[pP]arse|[\w$.]+\.(?:has|includes))\s*\("
 )
 
@@ -973,6 +1117,36 @@ JS_DESTRUCT_RE = re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s*\{([^}]*)\}\
 JS_REASSIGN_RE = re.compile(r"^\s*([A-Za-z_$][\w$]*)\s*\+?=(?![=>])(.*)$")
 PY_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?::[^=]+)?\+?=(?!=)(.*)$")
 PY_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+\w+")
+JS_REGEX_GUARD_RE = re.compile(r"^\s*if\s*\(\s*!.*?\.(?:test|match)\s*\(\s*([A-Za-z_$][\w$]*)\s*\)")
+PY_REGEX_GUARD_RE = re.compile(
+    r"^\s*if\s+not\s+(?:re\.(?:match|fullmatch)|[A-Za-z_][\w.]*\.(?:match|fullmatch))\s*\([^)]*,\s*([A-Za-z_]\w*)\s*\)"
+)
+JS_CALLBACK_BIND_RE = re.compile(
+    r"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(?:map|forEach|flatMap|filter|some|every)\s*\(\s*"
+    r"(?:async\s+)?(?:\(\s*([A-Za-z_$][\w$]*)[^)]*\)|([A-Za-z_$][\w$]*))\s*=>"
+)
+PY_FOR_LOOP_RE = re.compile(r"^\s*(?:async\s+)?for\s+([A-Za-z_]\w*)\s+in\s+(.+?)\s*:")
+PY_COMP_FOR_RE = re.compile(r"\bfor\s+([A-Za-z_]\w*)\s+in\s+([^\]\)\}]+)")
+LOCALS_WRITE_RE = re.compile(r"^\s*(?:req|res)\.locals\.([A-Za-z_$][\w$]*)\s*=(?!=)(.*)$")
+LOCALS_READ_RE = re.compile(r"(?<![\w$.])(?:req|res)\.locals\.([A-Za-z_$][\w$]*)\b")
+JS_NEW_ASSIGN_RE = re.compile(
+    r"^\s*(?:(?:export\s+)?(?:const|let|var)\s+)?(this\.[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=\s*new\s+"
+    r"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)\s*\("
+)
+PY_INST_ASSIGN_RE = re.compile(
+    r"^\s*(self\.[A-Za-z_]\w*|[A-Za-z_]\w*)\s*(?::[^=]+?)?=\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)\s*\("
+)
+NEW_INSTANCE_CALL_RE = re.compile(
+    r"new\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)\s*\([^()]*\)\s*\.\s*([A-Za-z_$][\w$]*)\s*\("
+)
+JS_CLASS_RE = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)\b")
+JS_DEFAULT_CLASS_RE = re.compile(r"^\s*export\s+default\s+(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)\b")
+JS_FIELD_NEW_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected|readonly|static)\s+)*([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=\s*new\s+"
+    r"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)\s*\("
+)
+JS_FIELD_TYPE_RE = re.compile(r"^\s*(?:public|private|protected|readonly)\s+([A-Za-z_$][\w$]*)\s*:\s*([A-Za-z_$][\w$]*)\b")
+PY_CLASS_HEAD_RE = re.compile(r"^(\s*)class\s+([A-Za-z_]\w*)\b")
 
 
 @dataclass(frozen=True)
@@ -985,12 +1159,18 @@ class TaintSink:
     first_arg_only: bool = True
     until_eol: bool = False
     require: Optional[Pattern[str]] = None
+    require_raw: Optional[Pattern[str]] = None
     skip_if: Optional[Pattern[str]] = None
-    skip_if_raw: Optional[Pattern[str]] = None  # checked against the original (unblanked) argument text
+    skip_if_raw: Optional[Pattern[str]] = None
+    extra_sanitizer: Optional[Pattern[str]] = None
 
 
 # Redirects to a fixed same-site path ("/user/" + id) or a url_for(...) target are not open redirects.
 SAME_SITE_REDIRECT_RE = re.compile(r"""^\s*(?:(?:f|F)?["'`]/(?![/\\])|url_for\s*\(|reverse\s*\()""")
+HTML_BUILDING_RE = re.compile(r"<[a-zA-Z!/]|\b\w*(?:html|markup|tmpl)\w*\b", re.IGNORECASE)
+JS_CALLBACK_ARG_RE = re.compile(r"^\s*(?:async\s+)?(?:\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>|function\b)")
+NOSQL_COERCE_RE = re.compile(r"(?<![\w$])(?:String|Number|Boolean|ObjectId|Types\.ObjectId)\s*\(")
+PY_NOSQL_COERCE_RE = re.compile(r"(?<![\w.])(?:str|int|float|bool|ObjectId)\s*\(")
 
 
 JS_TAINT_SINKS: List[TaintSink] = [
@@ -1022,6 +1202,60 @@ JS_TAINT_SINKS: List[TaintSink] = [
         re.compile(r"(?<![\w$])(?:res|reply|ctx)\.redirect\s*\("),
         first_arg_only=False,
         skip_if_raw=SAME_SITE_REDIRECT_RE,
+    ),
+    TaintSink(
+        "sql-injection-user-input", "Critical", "Security & API",
+        "SQL query string comes from request input{via} (SQL injection); use parameterized queries or Prisma.sql",
+        re.compile(
+            r"(?<![\w$])(?:db|pool|connection|conn|client|tx|knex|sequelize|prisma|sql|database|pg|mysql)"
+            r"\s*\.\s*(?:query|execute|raw|\$queryRawUnsafe|\$executeRawUnsafe)\s*\("
+        ),
+        first_arg_only=True,
+        skip_if_raw=re.compile(r"^\s*(?:Prisma\.sql|sql)\s*`"),
+    ),
+    TaintSink(
+        "xss-user-input", "High", "Security & API",
+        "HTML response comes from request input{via} (XSS); escape output or use `res.json()`",
+        re.compile(r"(?<![\w$])(?:res|reply)\.(?:send|write)\s*\("),
+        first_arg_only=True,
+        require_raw=HTML_BUILDING_RE,
+    ),
+    TaintSink(
+        "xss-user-input", "High", "Security & API",
+        "DOM HTML sink receives request input{via} (XSS); sanitize with `DOMPurify.sanitize()` or use `textContent`",
+        re.compile(r"(?:\.(?:innerHTML|outerHTML)\s*=(?!=)|dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html\s*:|(?<![\w$])(?:document\.write|[\w$.]+\.insertAdjacentHTML)\s*\()"),
+        first_arg_only=False,
+        until_eol=True,
+    ),
+    TaintSink(
+        "template-injection-user-input", "Critical", "Security & API",
+        "Template source string comes from request input{via} (SSTI); load static templates and pass request values as context",
+        re.compile(r"(?<![\w$])(?:ejs\.render|pug\.render|Handlebars\.compile|nunjucks\.renderString|mustache\.render)\s*\("),
+        first_arg_only=True,
+    ),
+    TaintSink(
+        "code-eval-user-input", "Critical", "Security & API",
+        "Dynamic code evaluation receives request input{via}; avoid `eval`/`new Function`/`vm` and parse structured data",
+        re.compile(r"(?<![\w$.])(?:eval|new\s+Function|vm\.runInNewContext|vm\.runInThisContext|vm\.runInContext|setTimeout|setInterval)\s*\("),
+        first_arg_only=True,
+        skip_if_raw=JS_CALLBACK_ARG_RE,
+    ),
+    TaintSink(
+        "nosql-injection-user-input", "High", "Security & API",
+        "NoSQL query filter uses unvalidated request input{via} (NoSQL injection); pick and coerce explicit fields",
+        re.compile(r"\.(?:find|findOne|findOneAndUpdate|updateOne|updateMany|deleteOne|deleteMany)\s*\("),
+        first_arg_only=True,
+        skip_if_raw=JS_CALLBACK_ARG_RE,
+        extra_sanitizer=NOSQL_COERCE_RE,
+    ),
+    TaintSink(
+        "header-injection-user-input", "High", "Security & API",
+        "Response header name or value comes from request input{via} (header injection); validate against a strict regex",
+        re.compile(
+            r"\.(?:setHeader|header|set)\s*\((?!\s*[\"'`]Access-Control-Allow-Origin[\"'`]\s*,)",
+            re.IGNORECASE,
+        ),
+        first_arg_only=False,
     ),
 ]
 
@@ -1057,75 +1291,185 @@ PY_TAINT_SINKS: List[TaintSink] = [
         first_arg_only=False,
         skip_if_raw=SAME_SITE_REDIRECT_RE,
     ),
+    TaintSink(
+        "sql-injection-user-input", "Critical", "Security & API",
+        "SQL query string comes from request input{via} (SQL injection); pass bound parameters to `execute(sql, params)`",
+        re.compile(r"(?<![\w.])(?:(?:cursor|cur|conn|connection|session|engine|db)\.execute|text)\s*\("),
+        first_arg_only=True,
+    ),
+    TaintSink(
+        "xss-user-input", "High", "Security & API",
+        "HTML response comes from request input{via} (XSS); escape with `html.escape()` or `bleach.clean()`",
+        re.compile(r"(?<![\w.])(?:HttpResponse|make_response)\s*\("),
+        first_arg_only=True,
+        require_raw=HTML_BUILDING_RE,
+    ),
+    TaintSink(
+        "xss-user-input", "High", "Security & API",
+        "Unsafe HTML wrapper receives request input{via} (XSS); sanitize with `html.escape()` or `bleach.clean()` first",
+        re.compile(r"(?<![\w.])(?:Markup|mark_safe)\s*\("),
+        first_arg_only=True,
+    ),
+    TaintSink(
+        "template-injection-user-input", "Critical", "Security & API",
+        "Template source string comes from request input{via} (SSTI); render static template files with context variables",
+        re.compile(r"(?<![\w.])(?:render_template_string|Template|from_string)\s*\("),
+        first_arg_only=True,
+    ),
+    TaintSink(
+        "code-eval-user-input", "Critical", "Security & API",
+        "Dynamic code execution receives request input{via}; use `ast.literal_eval()` or `json.loads()` instead",
+        re.compile(r"(?<![\w.])(?:eval|exec|compile)\s*\("),
+        first_arg_only=True,
+    ),
+    TaintSink(
+        "nosql-injection-user-input", "High", "Security & API",
+        "NoSQL query filter uses unvalidated request dict{via} (NoSQL injection); pick and coerce explicit fields",
+        re.compile(r"\.(?:find|find_one|update_one|update_many|delete_one|delete_many)\s*\("),
+        first_arg_only=True,
+        extra_sanitizer=PY_NOSQL_COERCE_RE,
+    ),
+    TaintSink(
+        "header-injection-user-input", "High", "Security & API",
+        "Response header value comes from request input{via} (header injection); validate against a strict regex",
+        re.compile(r"""\bheaders\s*\[\s*(?!["']Access-Control-Allow-Origin["']\s*\])[^\]]+\]\s*=(?!=)""", re.IGNORECASE),
+        first_arg_only=False,
+        until_eol=True,
+    ),
+    TaintSink(
+        "header-injection-user-input", "High", "Security & API",
+        "Response header name comes from request input{via} (header injection); validate against a strict regex",
+        re.compile(r"""\bheaders\s*\[\s*(?=[^"'\]\n][^\]]*\]\s*=(?!=))""", re.IGNORECASE),
+        first_arg_only=True,
+    ),
 ]
+
+
+_JS_CODE_TOKEN_RE = re.compile(r"['\"`/]")
+_JS_CODE_TOKEN_BRACE_RE = re.compile(r"[{}'\"`/]")
+_PY_CODE_TOKEN_RE = re.compile(r"[#'\"]")
+_PY_CODE_TOKEN_BRACE_RE = re.compile(r"[{}#'\"]")
+_LAMBDA_KEY_PREFIX_RE = re.compile(r"(?<![\w$.])event\s*(?:\[\s*|\.get\s*\(\s*)$")
+_REGEX_BODY_RE = re.compile(r"\\[\s\S]?|[\[\]/\n]")
+_STR_SCAN_CACHE: Dict[Tuple[str, bool, bool, bool], Pattern[str]] = {}
+
+
+def _get_str_scan_re(quote: str, triple: bool, template: bool, python: bool) -> Pattern[str]:
+    key = (quote, triple, template, python)
+    pat = _STR_SCAN_CACHE.get(key)
+    if pat is not None:
+        return pat
+    alts = [r"\\[\s\S]?"]
+    if triple:
+        alts.append(re.escape(quote * 3))
+    else:
+        alts.append(re.escape(quote))
+        if quote != "`":
+            alts.append(r"\n")
+    if template:
+        if quote == "`":
+            alts.append(r"\$\{")
+        elif python:
+            alts.append(r"\{\{|\{")
+    pat = re.compile("|".join(alts))
+    _STR_SCAN_CACHE[key] = pat
+    return pat
 
 
 def _blank_non_code(source: str, python: bool) -> str:
     """Blank comments and string-literal text (keeping newlines and offsets) while keeping
     the code inside JS template `${...}` and Python f-string `{...}` interpolations."""
-    out = list(source)
+    parts: List[str] = []
     n = len(source)
-
-    def blank(a: int, b: int) -> None:
-        for k in range(a, min(b, n)):
-            if out[k] != "\n":
-                out[k] = " "
 
     def skip_code(i: int, stop_brace: bool) -> int:
         depth = 0
+        token_re = (
+            (_PY_CODE_TOKEN_BRACE_RE if stop_brace else _PY_CODE_TOKEN_RE)
+            if python
+            else (_JS_CODE_TOKEN_BRACE_RE if stop_brace else _JS_CODE_TOKEN_RE)
+        )
         while i < n:
+            m = token_re.search(source, i)
+            if m is None:
+                parts.append(source[i:n])
+                return n
+            pos = m.start()
+            if pos > i:
+                parts.append(source[i:pos])
+            i = pos
             ch = source[i]
             if stop_brace:
                 if ch == "{":
                     depth += 1
-                elif ch == "}":
+                    parts.append("{")
+                    i += 1
+                    continue
+                if ch == "}":
                     if depth == 0:
                         return i
                     depth -= 1
+                    parts.append("}")
+                    i += 1
+                    continue
             if python and ch == "#":
                 j = source.find("\n", i)
                 j = n if j == -1 else j
-                blank(i, j)
-                i = j
-                continue
-            if not python and source.startswith("//", i):
-                j = source.find("\n", i)
-                j = n if j == -1 else j
-                blank(i, j)
-                i = j
-                continue
-            if not python and source.startswith("/*", i):
-                j = source.find("*/", i + 2)
-                j = n if j == -1 else j + 2
-                blank(i, j)
+                parts.append(" " * (j - i))
                 i = j
                 continue
             if not python and ch == "/":
+                nxt = source[i + 1] if i + 1 < n else ""
+                if nxt == "/":
+                    j = source.find("\n", i + 2)
+                    j = n if j == -1 else j
+                    parts.append(" " * (j - i))
+                    i = j
+                    continue
+                if nxt == "*":
+                    j = source.find("*/", i + 2)
+                    j = n if j == -1 else j + 2
+                    parts.append(_blank_slice(source[i:j]))
+                    i = j
+                    continue
                 k = i - 1
                 while k >= 0 and source[k] in " \t":
                     k -= 1
                 if k < 0 or source[k] in "(,=:[!&|?{};\n":
                     j = i + 1
                     in_class = False
-                    while j < n and source[j] != "\n":
-                        if source[j] == "\\":
-                            j += 2
-                            continue
-                        if source[j] == "[":
-                            in_class = True
-                        elif source[j] == "]":
-                            in_class = False
-                        elif source[j] == "/" and not in_class:
+                    found_end = -1
+                    while j < n:
+                        rm = _REGEX_BODY_RE.search(source, j)
+                        if rm is None:
                             break
-                        j += 1
-                    if j < n and source[j] == "/":
-                        blank(i + 1, j)
-                        i = j + 1
+                        tok = rm.group(0)
+                        if tok[0] == "\\":
+                            j = rm.end()
+                            continue
+                        if tok == "\n":
+                            break
+                        if tok == "[":
+                            in_class = True
+                        elif tok == "]":
+                            in_class = False
+                        elif tok == "/" and not in_class:
+                            found_end = rm.start()
+                            break
+                        j = rm.end()
+                    if found_end != -1:
+                        parts.append("/")
+                        parts.append(_blank_slice(source[i + 1:found_end]))
+                        parts.append("/")
+                        i = found_end + 1
                         continue
+                parts.append("/")
+                i += 1
+                continue
             if ch == "`" and not python:
                 i = skip_string(i, "`", template=True)
                 continue
-            if ch in "\"'":
+            if ch == '"' or ch == "'":
                 fmt = False
                 if python:
                     k = i - 1
@@ -1135,46 +1479,70 @@ def _blank_non_code(source: str, python: bool) -> str:
                         k -= 1
                 i = skip_string(i, ch, template=fmt)
                 continue
+            parts.append(ch)
             i += 1
         return i
 
     def skip_string(i: int, quote: str, template: bool) -> int:
         triple = python and source.startswith(quote * 3, i)
         closer = quote * 3 if triple else quote
+        parts.append(closer)
         j = i + len(closer)
         start_text = j
+        scan_re = _get_str_scan_re(quote, triple, template, python)
         while j < n:
-            ch = source[j]
-            if ch == "\\":
-                j += 2
+            m = scan_re.search(source, j)
+            if m is None:
+                parts.append(_blank_slice(source[start_text:n]))
+                return n
+            pos = m.start()
+            tok = m.group(0)
+            if tok[0] == "\\":
+                j = m.end()
                 continue
-            if source.startswith(closer, j):
-                blank(start_text, j)
-                return j + len(closer)
-            if not triple and quote != "`" and ch == "\n":
-                blank(start_text, j)
-                return j
-            if template and quote == "`" and source.startswith("${", j):
-                blank(start_text, j)
-                end = skip_code(j + 2, True)
-                j = end + 1
-                start_text = j
-                continue
-            if template and python and ch == "{":
-                if source.startswith("{{", j):
-                    j += 2
+            if tok == closer:
+                inner = source[start_text:pos]
+                keep_lambda_key = (
+                    not triple
+                    and quote != "`"
+                    and inner in LAMBDA_EVENT_KEYS
+                    and bool(_LAMBDA_KEY_PREFIX_RE.search(source[max(0, i - 24):i]))
+                )
+                parts.append(inner if keep_lambda_key else _blank_slice(inner))
+                parts.append(closer)
+                return m.end()
+            if tok == "\n":
+                parts.append(_blank_slice(source[start_text:pos]))
+                return pos
+            if tok == "${":
+                parts.append(_blank_slice(source[start_text:pos]))
+                parts.append("${")
+                end = skip_code(pos + 2, True)
+                if end < n:
+                    parts.append(source[end])
+                    j = end + 1
+                    start_text = j
                     continue
-                blank(start_text, j)
-                end = skip_code(j + 1, True)
-                j = end + 1
-                start_text = j
+                return n
+            if tok == "{{":
+                j = pos + 2
                 continue
-            j += 1
-        blank(start_text, n)
+            if tok == "{":
+                parts.append(_blank_slice(source[start_text:pos]))
+                parts.append("{")
+                end = skip_code(pos + 1, True)
+                if end < n:
+                    parts.append(source[end])
+                    j = end + 1
+                    start_text = j
+                    continue
+                return n
+            j = m.end()
+        parts.append(_blank_slice(source[start_text:n]))
         return n
 
     skip_code(0, False)
-    return "".join(out)
+    return "".join(parts)
 
 
 def _extract_args(code: str, start: int, first_arg_only: bool, until_eol: bool) -> str:
@@ -1213,7 +1581,7 @@ def _split_top_level(text: str) -> List[str]:
     """Split call or parameter text on top-level commas."""
     parts: List[str] = []
     depth = 0
-    cur = []
+    cur: List[str] = []
     for ch in text:
         if ch in "([{":
             depth += 1
@@ -1229,6 +1597,69 @@ def _split_top_level(text: str) -> List[str]:
     return parts
 
 
+def _split_js_statements(ln: str) -> List[Tuple[int, str]]:
+    """Split a blanked JS/TS line into `(col_offset, statement)` segments, unwrapping
+    inline single-line arrow/function block bodies `{ stmt1; stmt2; }`."""
+    out: List[Tuple[int, str]] = []
+
+    def split_semi(text: str, base: int) -> None:
+        depth_p = 0
+        depth_b = 0
+        depth_c = 0
+        start = 0
+        i = 0
+        n = len(text)
+        while i < n:
+            ch = text[i]
+            if ch == "(":
+                depth_p += 1
+            elif ch == ")":
+                depth_p = max(0, depth_p - 1)
+            elif ch == "[":
+                depth_b += 1
+            elif ch == "]":
+                depth_b = max(0, depth_b - 1)
+            elif ch == "{":
+                if depth_c == 0:
+                    prefix = text[start:i]
+                    if re.search(r"(?:=>|\bfunction\b[^{;]*\))\s*$", prefix):
+                        # Find matching closing brace on the same line
+                        k = i + 1
+                        sub = 1
+                        while k < n and sub > 0:
+                            if text[k] == "{":
+                                sub += 1
+                            elif text[k] == "}":
+                                sub -= 1
+                            k += 1
+                        if sub == 0:
+                            inner = text[i + 1: k - 1]
+                            if ";" in inner:
+                                if prefix.strip():
+                                    out.append((base + start, prefix))
+                                split_semi(inner, base + i + 1)
+                                start = k
+                                i = k
+                                continue
+                depth_c += 1
+            elif ch == "}":
+                depth_c = max(0, depth_c - 1)
+            elif ch == ";" and depth_p == 0 and depth_b == 0 and depth_c == 0:
+                seg = text[start:i]
+                if seg.strip():
+                    out.append((base + start, seg))
+                start = i + 1
+            i += 1
+        tail = text[start:]
+        if tail.strip():
+            out.append((base + start, tail))
+
+    if ";" not in ln:
+        return [(0, ln)]
+    split_semi(ln, 0)
+    return out if out else [(0, ln)]
+
+
 @dataclass
 class _FuncInfo:
     """One function in the file: parameters (each a list of bound names) and body line range."""
@@ -1238,15 +1669,21 @@ class _FuncInfo:
     param_labels: List[str]
     start: int  # 0-based first line of the body region
     end: int  # 0-based last line (inclusive)
-    expr_body: Optional[str] = None  # JS expression-bodied arrow: the returned expression
+    expr_body: Optional[str] = None
+    source_param_names: Set[str] = field(default_factory=set)
+    class_name: Optional[str] = None
+
+
+TraceStep = Tuple[str, int, str, str]  # (file, 1-based line, role, label)
 
 
 @dataclass
 class _FuncSummary:
-    # param index -> [(sink, sink file, sink line 0-based, param label, inner call chain)]
-    param_sinks: Dict[int, List[Tuple["TaintSink", str, int, str, Tuple[str, ...]]]]
+    # param index -> [(sink, sink file, sink line 0-based, param label, inner call chain, inner trace steps)]
+    param_sinks: Dict[int, List[Tuple["TaintSink", str, int, str, Tuple[str, ...], Tuple[TraceStep, ...]]]]
     param_returns: Set[int]
     returns_source: bool
+    return_line: int = 0
 
 
 JS_FUNC_DECL_RE = re.compile(
@@ -1256,7 +1693,6 @@ JS_FUNC_EXPR_RE = re.compile(
     r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=\s*(?:async\s+)?"
     r"(?:function\b[^(]*\(|\(|([A-Za-z_$][\w$]*)\s*=>)"
 )
-# `module.exports = function (...)`, `exports.name = (...) =>` and an anonymous `export default`
 JS_EXPORTS_FUNC_RE = re.compile(
     r"^\s*(?:module\.exports|(?:module\.)?exports\.([A-Za-z_$][\w$]*)|export\s+default)\s*=?\s*(?:async\s+)?"
     r"(?:function\b\s*\*?\s*[A-Za-z_$]?[\w$]*\s*\(|\(|([A-Za-z_$][\w$]*)\s*=>)"
@@ -1268,14 +1704,25 @@ JS_NOT_METHODS = {"if", "for", "while", "switch", "catch", "function", "return",
 
 
 def _js_param_names(param: str) -> List[str]:
-    param = param.strip()
+    param = re.sub(r"^(?:@[A-Za-z_$][\w$]*(?:\s*\([^)]*\))?\s*)+", "", param.strip()).strip()
     if not param:
         return []
-    param = re.split(r"(?<![=!<>])=(?![=>])", param, maxsplit=1)[0].strip()  # drop default value
+    param = re.split(r"(?<![=!<>])=(?![=>])", param, maxsplit=1)[0].strip()
     if param.startswith(("{", "[")):
-        inner = param[1:]
-        inner = inner[: inner.rfind("}" if param.startswith("{") else "]")] if ("}" in inner or "]" in inner) else inner
-        names = []
+        open_ch = param[0]
+        close_ch = "}" if open_ch == "{" else "]"
+        depth = 0
+        close_idx = -1
+        for k, ch in enumerate(param):
+            if ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+                if depth == 0:
+                    close_idx = k
+                    break
+        inner = param[1:close_idx] if close_idx != -1 else param[1:]
+        names: List[str] = []
         for part in _split_top_level(inner):
             part = part.strip().lstrip(".").strip()
             alias = part.split(":", 1)[1] if ":" in part else part
@@ -1288,8 +1735,41 @@ def _js_param_names(param: str) -> List[str]:
     return [m.group(1)] if m else []
 
 
-def _find_js_functions(code: str, code_lines: List[str], line_starts: List[int]) -> List[_FuncInfo]:
+def _find_js_functions(
+    code: str, code_lines: List[str], line_starts: List[int]
+) -> Tuple[List[_FuncInfo], Dict[str, str], Set[str], Optional[str]]:
     funcs: List[_FuncInfo] = []
+    this_fields: Dict[str, str] = {}
+    classes: Set[str] = set()
+    default_class: Optional[str] = None
+    class_ranges: List[Tuple[str, int, int]] = []
+
+    for idx, ln in enumerate(code_lines):
+        cm = JS_CLASS_RE.match(ln)
+        if cm:
+            cname = cm.group(1)
+            classes.add(cname)
+            if JS_DEFAULT_CLASS_RE.match(ln):
+                default_class = cname
+            brace = code.find("{", line_starts[idx] + cm.end())
+            if brace != -1:
+                end_abs = brace + 1 + len(_extract_args(code, brace + 1, False, False))
+                class_ranges.append((cname, idx, code.count("\n", 0, end_abs)))
+            continue
+        fm = JS_FIELD_NEW_RE.match(ln)
+        if fm:
+            this_fields[fm.group(1)] = fm.group(2)
+        else:
+            ft = JS_FIELD_TYPE_RE.match(ln)
+            if ft and ft.group(2)[:1].isupper():
+                this_fields[ft.group(1)] = ft.group(2)
+
+    def enclosing_class(line_idx: int) -> Optional[str]:
+        for cname, cstart, cend in class_ranges:
+            if cstart < line_idx <= cend:
+                return cname
+        return None
+
     for idx, ln in enumerate(code_lines):
         name = None
         paren_at = -1
@@ -1308,7 +1788,6 @@ def _find_js_functions(code: str, code_lines: List[str], line_starts: List[int])
             else:
                 m = JS_METHOD_RE.match(ln)
                 if m and m.group(1) not in JS_NOT_METHODS:
-                    # a method needs `{` after its parameter list, not `;` (that would be a call)
                     after = _extract_args(code, line_starts[idx] + m.end(), False, False)
                     close = line_starts[idx] + m.end() + len(after)
                     tail = code[close + 1: close + 200].lstrip()
@@ -1338,41 +1817,157 @@ def _find_js_functions(code: str, code_lines: List[str], line_starts: List[int])
                 continue
             end_abs = brace + 1 + len(_extract_args(code, brace + 1, False, False))
         end_line = code.count("\n", 0, end_abs)
-        params = [_js_param_names(p) for p in _split_top_level(params_text)]
-        labels = [p.strip().split("=")[0].split(":")[0].strip() or "?" for p in _split_top_level(params_text)]
-        funcs.append(_FuncInfo(name, params, labels, idx, end_line, expr_body))
-    return funcs
+        raw_parts = _split_top_level(params_text)
+        cls_name = enclosing_class(idx)
+        if name == "constructor" and cls_name:
+            for raw_part in raw_parts:
+                cleaned = re.sub(r"^(?:@[A-Za-z_$][\w$]*(?:\s*\([^)]*\))?\s*)+", "", raw_part).strip()
+                pm = re.match(
+                    r"(?:(?:public|private|protected|readonly)\s+)*([A-Za-z_$][\w$]*)\s*:\s*([A-Za-z_$][\w$]*)\b",
+                    cleaned,
+                )
+                if pm and pm.group(2)[:1].isupper():
+                    this_fields[pm.group(1)] = pm.group(2)
+        params = [_js_param_names(p) for p in raw_parts]
+        source_param_names: Set[str] = set()
+        for raw_part, names_for_part in zip(raw_parts, params):
+            if NEST_PARAM_DECORATOR_RE.search(raw_part):
+                source_param_names.update(names_for_part)
+        if NEXT_ROUTE_HANDLER_RE.match(ln) and len(params) >= 2:
+            source_param_names.update(params[1])
+        elif NEXT_PAGE_COMPONENT_RE.match(ln) and len(params) >= 1:
+            for nm in params[0]:
+                if nm in {"params", "searchParams"}:
+                    source_param_names.add(nm)
+        labels = [
+            re.sub(r"^(?:@[A-Za-z_$][\w$]*(?:\s*\([^)]*\))?\s*)+", "", p.strip()).strip().split("=")[0].split(":")[0].strip() or "?"
+            for p in raw_parts
+        ]
+        funcs.append(_FuncInfo(name, params, labels, idx, end_line, expr_body, source_param_names, cls_name))
+    return funcs, this_fields, classes, default_class
 
 
-def _find_py_functions(content: str) -> List[_FuncInfo]:
+def _find_py_functions(content: str) -> Tuple[List[_FuncInfo], Dict[str, str], Set[str]]:
     try:
         tree = ast.parse(content)
     except SyntaxError:
-        return []
+        return [], {}, set()
+    is_django = bool(DJANGO_HINT_RE.search(content))
     funcs: List[_FuncInfo] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.body:
+    this_fields: Dict[str, str] = {}
+    classes: Set[str] = set()
+
+    def attr_chain(expr: ast.expr) -> Optional[str]:
+        if isinstance(expr, ast.Name):
+            return expr.id
+        if isinstance(expr, ast.Attribute):
+            parent = attr_chain(expr.value)
+            return f"{parent}.{expr.attr}" if parent else None
+        return None
+
+    def is_fastapi_route(node: ast.AST) -> bool:
+        for dec in getattr(node, "decorator_list", []):
+            call = dec if isinstance(dec, ast.Call) else None
+            target = call.func if call else dec
+            if isinstance(target, ast.Attribute) and target.attr.lower() in FASTAPI_ROUTE_METHODS:
+                owner = attr_chain(target.value) or ""
+                if owner.lower().endswith(("app", "router")):
+                    return True
+        return False
+
+    def is_depends_default(default_node: Optional[ast.expr]) -> bool:
+        if default_node is None:
+            return False
+        if isinstance(default_node, ast.Call):
+            fn_name = attr_chain(default_node.func) or ""
+            if fn_name.split(".")[-1] == "Depends":
+                return True
+        return False
+
+    def visit(node: ast.AST, cls_name: Optional[str]) -> None:
+        if isinstance(node, ast.ClassDef):
+            classes.add(node.name)
+            for child in node.body:
+                visit(child, node.name)
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            if node.name == "__init__" and cls_name:
+                for stmt in ast.walk(node):
+                    if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call):
+                        cls_tok = attr_chain(stmt.value.func)
+                        if cls_tok:
+                            for tgt in stmt.targets:
+                                if (
+                                    isinstance(tgt, ast.Attribute)
+                                    and isinstance(tgt.value, ast.Name)
+                                    and tgt.value.id == "self"
+                                ):
+                                    this_fields[tgt.attr] = cls_tok
+            pos_args = list(node.args.posonlyargs) + list(node.args.args)
+            defaults = [None] * (len(pos_args) - len(node.args.defaults)) + list(node.args.defaults)
+            kw_args = list(node.args.kwonlyargs)
+            kw_defaults = list(node.args.kw_defaults)
+
+            raw_all = list(zip(pos_args, defaults)) + list(zip(kw_args, kw_defaults))
+            if raw_all and raw_all[0][0].arg in {"self", "cls"}:
+                raw_all = raw_all[1:]
+
+            fastapi_route = is_fastapi_route(node)
+            django_view = is_django and bool(raw_all) and raw_all[0][0].arg == "request"
+            source_params: Set[str] = set()
+            args: List[str] = []
+            for idx_p, (arg_node, def_node) in enumerate(raw_all):
+                args.append(arg_node.arg)
+                if fastapi_route:
+                    ann_name = (attr_chain(arg_node.annotation) or "").split(".")[-1] if arg_node.annotation else ""
+                    if (
+                        arg_node.arg not in FASTAPI_SKIP_PARAMS
+                        and ann_name not in FASTAPI_SKIP_TYPES
+                        and not is_depends_default(def_node)
+                    ):
+                        source_params.add(arg_node.arg)
+                elif django_view and idx_p >= 1:
+                    source_params.add(arg_node.arg)
+
+            end = getattr(node, "end_lineno", None) or node.body[-1].lineno
+            funcs.append(
+                _FuncInfo(
+                    node.name,
+                    [[a] for a in args],
+                    args,
+                    node.body[0].lineno - 1,
+                    end - 1,
+                    None,
+                    source_params,
+                    cls_name,
+                )
+            )
+            for child in node.body:
+                if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    visit(child, cls_name)
+            return
+        for child in ast.iter_child_nodes(node):
+            visit(child, cls_name)
+
+    visit(tree, None)
+    return funcs, this_fields, classes
+
+
+def _strip_sanitized(expr: str, extra: Optional[Pattern[str]] = None) -> str:
+    """Blank sanitizer calls (and their arguments) so values they wrap do not count as tainted."""
+    patterns = [SANITIZER_RE] + ([extra] if extra is not None else [])
+    cur = expr
+    for pat in patterns:
+        if not pat.search(cur):
             continue
-        args = [a.arg for a in node.args.posonlyargs + node.args.args]
-        if args and args[0] in {"self", "cls"}:
-            args = args[1:]
-        args += [a.arg for a in node.args.kwonlyargs]
-        end = getattr(node, "end_lineno", None) or node.body[-1].lineno
-        funcs.append(_FuncInfo(node.name, [[a] for a in args], args, node.body[0].lineno - 1, end - 1))
-    return funcs
-
-
-def _strip_sanitized(expr: str) -> str:
-    """Blank sanitizer calls (and their arguments) so values they wrap don't count as tainted."""
-    if not SANITIZER_RE.search(expr):
-        return expr
-    out = list(expr)
-    for m in SANITIZER_RE.finditer(expr):
-        end = min(len(expr), m.end() + len(_extract_args(expr, m.end(), False, False)) + 1)
-        for k in range(m.start(), end):
-            if out[k] != "\n":
-                out[k] = " "
-    return "".join(out)
+        out = list(cur)
+        for m in pat.finditer(cur):
+            end = min(len(cur), m.end() + len(_extract_args(cur, m.end(), False, False)) + 1)
+            for k in range(m.start(), end):
+                if out[k] != "\n":
+                    out[k] = " "
+        cur = "".join(out)
+    return cur
 
 
 def _describe_chain(chain: Tuple[str, ...]) -> str:
@@ -1400,10 +1995,17 @@ PY_FROM_IMPORT_RE = re.compile(r"^\s*from\s+(\.*[\w.]*)\s+import\s+(.+)$")
 PY_IMPORT_RE = re.compile(r"^\s*import\s+(.+)$")
 JS_RESOLVE_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 DOTTED_CALL_RE = re.compile(
-    r"(?:(?<![\w$.])|\b(?:this|self)\.)([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\("
+    r"(?<![\w$.])([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\("
 )
 
-FuncKey = Tuple[str, str]  # (module path, function name)
+FuncKey = Tuple[str, str]  # (module path, function name or Class.method)
+
+
+@dataclass
+class _JsResolverConfig:
+    base_url: str = ""
+    paths: List[Tuple[str, str, List[str]]] = field(default_factory=list)  # (prefix, suffix, targets)
+    workspaces: Dict[str, Tuple[str, str]] = field(default_factory=dict)  # pkg_name -> (pkg_dir, entry_rel)
 
 
 @dataclass
@@ -1416,11 +2018,25 @@ class _Module:
     code_lines: List[str] = field(default_factory=list)
     line_starts: List[int] = field(default_factory=list)
     funcs: Dict[str, _FuncInfo] = field(default_factory=dict)
-    imports: Dict[str, Tuple[str, str]] = field(default_factory=dict)  # local -> (module, remote name)
-    namespaces: Dict[str, str] = field(default_factory=dict)  # local alias -> module
+    imports: Dict[str, Tuple[str, str]] = field(default_factory=dict)
+    namespaces: Dict[str, str] = field(default_factory=dict)
     star_exports: List[str] = field(default_factory=list)
-    export_alias: Dict[str, str] = field(default_factory=dict)  # exported name -> local function
+    export_alias: Dict[str, str] = field(default_factory=dict)
+    this_fields: Dict[str, str] = field(default_factory=dict)
+    classes: Set[str] = field(default_factory=set)
     has_source: bool = False
+
+
+@dataclass
+class _WatchCache:
+    """In-memory incremental cache for `--watch` mode."""
+
+    file_entries: Dict[str, Tuple[int, int, List[Finding], Dict[int, Dict[str, str]], List[str], Optional[Tuple[str, str, List[str], str]]]] = field(default_factory=dict)
+    parsed_modules: Dict[str, Tuple[Tuple[int, int], _Module]] = field(default_factory=dict)
+    summaries: Dict[FuncKey, _FuncSummary] = field(default_factory=dict)
+    static_cache_hits: int = 0
+    taint_parse_hits: int = 0
+    taint_summary_hits: int = 0
 
 
 def _posix_norm(path: str) -> str:
@@ -1436,24 +2052,171 @@ def _posix_norm(path: str) -> str:
     return "/".join(parts)
 
 
-def _resolve_js_spec(importer: str, spec: str, known: Set[str]) -> Optional[str]:
-    if spec.startswith("."):
-        bases = [_posix_norm(str(Path(importer).parent / spec))]
-    elif spec.startswith(("@/", "~/")):
-        bases = [_posix_norm(spec[2:]), _posix_norm("src/" + spec[2:])]
-    elif spec.startswith("/"):
-        bases = [_posix_norm(spec)]
-    else:
-        return None  # a package from node_modules
+def _parse_jsonc(raw: str) -> Optional[Dict[str, object]]:
+    """Parse JSON with `//`, `/* */` comments and trailing commas."""
+    out: List[str] = []
+    i = 0
+    n = len(raw)
+    in_str = False
+    while i < n:
+        ch = raw[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(raw[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if raw.startswith("//", i):
+            j = raw.find("\n", i + 2)
+            i = n if j == -1 else j
+            continue
+        if raw.startswith("/*", i):
+            j = raw.find("*/", i + 2)
+            i = n if j == -1 else j + 2
+            continue
+        out.append(ch)
+        i += 1
+    cleaned = re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+    try:
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else None
+    except ValueError:
+        return None
+
+
+def _build_js_resolver_config(config_files: Dict[str, str]) -> _JsResolverConfig:
+    cfg = _JsResolverConfig()
+    for name in ("tsconfig.json", "jsconfig.json"):
+        raw = config_files.get(name)
+        if not raw:
+            continue
+        data = _parse_jsonc(raw)
+        if not data:
+            continue
+        comp = data.get("compilerOptions")
+        if not isinstance(comp, dict):
+            continue
+        base_url = comp.get("baseUrl")
+        if isinstance(base_url, str):
+            cfg.base_url = _posix_norm(base_url)
+        paths_obj = comp.get("paths")
+        if isinstance(paths_obj, dict):
+            for pat, targets in paths_obj.items():
+                if not isinstance(pat, str) or not isinstance(targets, list):
+                    continue
+                str_targets = [t for t in targets if isinstance(t, str)]
+                if not str_targets:
+                    continue
+                if "*" in pat:
+                    pre, suf = pat.split("*", 1)
+                else:
+                    pre, suf = pat, ""
+                cfg.paths.append((pre, suf, str_targets))
+        break
+
+    root_pkg = _parse_jsonc(config_files.get("package.json", "")) if "package.json" in config_files else None
+    ws_globs: List[str] = []
+    if isinstance(root_pkg, dict):
+        ws = root_pkg.get("workspaces")
+        if isinstance(ws, list):
+            ws_globs = [w for w in ws if isinstance(w, str)]
+        elif isinstance(ws, dict) and isinstance(ws.get("packages"), list):
+            ws_globs = [w for w in ws["packages"] if isinstance(w, str)]
+
+    for rel, raw in config_files.items():
+        if rel == "package.json" or not rel.endswith("/package.json"):
+            continue
+        pkg_dir = rel[: -len("/package.json")]
+        if ws_globs and not any(fnmatch.fnmatch(pkg_dir, g.rstrip("/")) for g in ws_globs):
+            continue
+        pkg = _parse_jsonc(raw)
+        if not isinstance(pkg, dict):
+            continue
+        pkg_name = pkg.get("name")
+        if not isinstance(pkg_name, str) or not pkg_name:
+            continue
+        entry = ""
+        exports = pkg.get("exports")
+        if isinstance(exports, str):
+            entry = exports
+        elif isinstance(exports, dict):
+            dot = exports.get(".")
+            if isinstance(dot, str):
+                entry = dot
+            elif isinstance(dot, dict):
+                for key in ("import", "default", "require", "types"):
+                    val = dot.get(key)
+                    if isinstance(val, str):
+                        entry = val
+                        break
+        if not entry:
+            for key in ("source", "module", "main"):
+                val = pkg.get(key)
+                if isinstance(val, str):
+                    entry = val
+                    break
+        cfg.workspaces[pkg_name] = (pkg_dir, entry)
+
+    return cfg
+
+
+def _try_js_bases(bases: List[str], known: Set[str]) -> Optional[str]:
     for base in bases:
         candidates = [base] + [base + e for e in JS_RESOLVE_EXTS] + [f"{base}/index{e}" for e in JS_RESOLVE_EXTS]
-        if base.endswith((".js", ".mjs", ".cjs")):  # TypeScript ESM imports name the emitted .js file
+        if base.endswith((".js", ".mjs", ".cjs")):
             stem = base.rsplit(".", 1)[0]
             candidates += [stem + ".ts", stem + ".tsx"]
         for cand in candidates:
             if cand in known:
                 return cand
     return None
+
+
+def _resolve_js_spec(importer: str, spec: str, known: Set[str], cfg: Optional[_JsResolverConfig] = None) -> Optional[str]:
+    bases: List[str] = []
+    if spec.startswith("."):
+        bases.append(_posix_norm(str(Path(importer).parent / spec)))
+    else:
+        if cfg is not None:
+            for pre, suf, targets in cfg.paths:
+                if suf == "" and spec == pre:
+                    for tgt in targets:
+                        joined = f"{cfg.base_url}/{tgt}" if cfg.base_url else tgt
+                        bases.append(_posix_norm(joined))
+                elif spec.startswith(pre) and (not suf or spec.endswith(suf)):
+                    mid = spec[len(pre): len(spec) - len(suf) if suf else len(spec)]
+                    for tgt in targets:
+                        replaced = tgt.replace("*", mid)
+                        joined = f"{cfg.base_url}/{replaced}" if cfg.base_url else replaced
+                        bases.append(_posix_norm(joined))
+            for pkg_name, (pkg_dir, entry) in cfg.workspaces.items():
+                if spec == pkg_name:
+                    if entry:
+                        bases.append(_posix_norm(f"{pkg_dir}/{entry}"))
+                    bases.append(_posix_norm(f"{pkg_dir}/src/index"))
+                    bases.append(_posix_norm(f"{pkg_dir}/index"))
+                elif spec.startswith(pkg_name + "/"):
+                    sub = spec[len(pkg_name) + 1:]
+                    bases.append(_posix_norm(f"{pkg_dir}/{sub}"))
+                    bases.append(_posix_norm(f"{pkg_dir}/src/{sub}"))
+            if cfg.base_url and not spec.startswith("/"):
+                bases.append(_posix_norm(f"{cfg.base_url}/{spec}"))
+        if spec.startswith(("@/", "~/")):
+            bases.extend([_posix_norm(spec[2:]), _posix_norm("src/" + spec[2:])])
+        elif spec.startswith("/"):
+            bases.append(_posix_norm(spec))
+    if not bases:
+        return None
+    return _try_js_bases(bases, known)
 
 
 def _resolve_py_module(importer: str, module: str, known: Set[str]) -> Optional[str]:
@@ -1467,7 +2230,6 @@ def _resolve_py_module(importer: str, module: str, known: Set[str]) -> Optional[
     else:
         rel_path = module.replace(".", "/")
         roots = [rel_path]
-        # src/ layouts and imports relative to a parent package directory
         parent = Path(importer).parent
         while str(parent) not in ("", "."):
             roots.append(str(parent / rel_path))
@@ -1481,14 +2243,19 @@ def _resolve_py_module(importer: str, module: str, known: Set[str]) -> Optional[
     return None
 
 
-def _parse_imports(mod: _Module, known: Set[str]) -> None:
+def _parse_imports(mod: _Module, known: Set[str], cfg: _JsResolverConfig) -> None:
     """Fill a module's import, namespace, re-export and export-alias tables."""
     lines = mod.lines
-    keys = ("import",) if mod.python else ("import", "require", "export")
+    if mod.python:
+        if "import" not in mod.content:
+            return
+    else:
+        if "import" not in mod.content and "require" not in mod.content and "export" not in mod.content:
+            return
     for idx, raw in enumerate(lines):
-        if not any(k in raw for k in keys):
-            continue
         if mod.python:
+            if "import" not in raw:
+                continue
             m = PY_FROM_IMPORT_RE.match(raw)
             if m:
                 names_text = m.group(2)
@@ -1513,7 +2280,7 @@ def _parse_imports(mod: _Module, known: Set[str]) -> None:
                     sub_spec = f"{module}.{remote}" if module.strip(".") else f"{module}{remote}"
                     submodule = _resolve_py_module(mod.rel, sub_spec, known)
                     if submodule and submodule != target:
-                        mod.namespaces[local] = submodule  # `from pkg import module` binds a module
+                        mod.namespaces[local] = submodule
                     elif target:
                         mod.imports[local] = (target, remote)
                 continue
@@ -1529,9 +2296,11 @@ def _parse_imports(mod: _Module, known: Set[str]) -> None:
                         mod.namespaces[local] = target
             continue
 
+        if "import" not in raw and "require" not in raw and "export" not in raw:
+            continue
         m = JS_IMPORT_FROM_RE.match(raw)
         if m:
-            target = _resolve_js_spec(mod.rel, m.group(2), known)
+            target = _resolve_js_spec(mod.rel, m.group(2), known, cfg)
             if not target:
                 continue
             clause = m.group(1).strip()
@@ -1553,7 +2322,7 @@ def _parse_imports(mod: _Module, known: Set[str]) -> None:
             continue
         m = JS_REQUIRE_RE.match(raw)
         if m:
-            target = _resolve_js_spec(mod.rel, m.group(2), known)
+            target = _resolve_js_spec(mod.rel, m.group(2), known, cfg)
             if not target:
                 continue
             binding = m.group(1)
@@ -1566,11 +2335,11 @@ def _parse_imports(mod: _Module, known: Set[str]) -> None:
                     mod.imports[(local or remote).strip()] = (target, remote.strip())
             else:
                 mod.namespaces[binding] = target
-                mod.imports[binding] = (target, "default")  # `const fn = require('./fn')` then fn(x)
+                mod.imports[binding] = (target, "default")
             continue
         m = JS_REEXPORT_RE.match(raw)
         if m:
-            target = _resolve_js_spec(mod.rel, m.group(2), known)
+            target = _resolve_js_spec(mod.rel, m.group(2), known, cfg)
             if not target:
                 continue
             if m.group(1) == "*":
@@ -1615,34 +2384,74 @@ def analyze_request_taint_full(
 
 def analyze_repository_taint(
     files: List[Tuple[str, str, List[str], str]],
+    *,
+    cache: Optional[_WatchCache] = None,
+    file_sigs: Optional[Dict[str, Tuple[int, int]]] = None,
+    changed_files: Optional[Set[str]] = None,
 ) -> Tuple[List[Finding], Dict[str, Set[Tuple[int, str]]]]:
-    """Track request input across functions and files.
-
-    `files` holds (path, content, lines, ext) for every JS/TS/Python file scanned. Returns the
-    findings (a sink may sit in a different file from the request input that reaches it) and,
-    per file, `cleared` (line, rule) pairs where request input reaches a sink only through a
-    sanitizer or a helper whose summary shows it does not flow out, so a plain pattern-rule
-    hit there is a false positive."""
+    """Track request input across functions, class instances, callbacks, locals, and files."""
     modules: Dict[str, _Module] = {}
+    config_files: Dict[str, str] = {}
     for rel, content, lines, ext in files:
+        norm_rel = _posix_norm(rel)
+        base_name = Path(norm_rel).name
+        if base_name in {"tsconfig.json", "jsconfig.json", "package.json"}:
+            config_files[norm_rel] = content
+            continue
         if ext == ".py" or ext in TAINT_JS_EXTS:
-            modules[rel] = _Module(rel=rel, python=ext == ".py", content=content, lines=lines)
+            modules[norm_rel] = _Module(rel=norm_rel, python=ext == ".py", content=content, lines=lines)
     if not modules:
         return [], {}
     known = set(modules)
+    resolver_cfg = _build_js_resolver_config(config_files)
     for mod in modules.values():
-        _parse_imports(mod, known)
+        _parse_imports(mod, known, resolver_cfg)
 
-    # Only modules where request input appears, plus everything they import (transitively),
-    # can matter; skip tokenizing the rest.
-    # Modules that import one of those (directly or through other importers) can call a helper
-    # that returns request input, so they count too.
+    _locals_write_re = re.compile(r"(?:req|res)\.locals\.[A-Za-z_$][\w$]*\s*=(?!=)")
+    _locals_any_re = re.compile(r"(?:req|res)\.locals\.[A-Za-z_$][\w$]*")
+    any_locals_writers = any(
+        not m.python and ".locals." in m.content and _locals_write_re.search(m.content)
+        for m in modules.values()
+    )
+
     importers: Dict[str, Set[str]] = {}
     for rel, mod in modules.items():
         for target in {t for t, _ in mod.imports.values()} | set(mod.namespaces.values()) | set(mod.star_exports):
             importers.setdefault(target, set()).add(rel)
+
     seeds: Set[str] = set()
-    stack = [rel for rel, mod in modules.items() if REQUEST_SOURCE_RE.search(mod.content)]
+    stack: List[str] = []
+    for rel, mod in modules.items():
+        c = mod.content
+        if _FAST_REQUEST_PRECHECK_RE.search(c) and REQUEST_SOURCE_RE.search(c):
+            stack.append(rel)
+        elif mod.python:
+            if ("@" in c or "def " in c) and PARAM_SOURCE_HINT_RE.search(c):
+                stack.append(rel)
+        elif (
+            (
+                "@" in c
+                and ("@Query" in c or "@Param" in c or "@Body" in c or "@Headers" in c or "@Req" in c)
+            )
+            or (
+                "export " in c
+                and "function" in c
+                and (
+                    "params" in c
+                    or "searchParams" in c
+                    or "GET" in c
+                    or "POST" in c
+                    or "PUT" in c
+                    or "PATCH" in c
+                    or "DELETE" in c
+                    or "HEAD" in c
+                    or "OPTIONS" in c
+                )
+            )
+        ) and _FAST_JS_PARAM_HINT_RE.search(c) and PARAM_SOURCE_HINT_RE.search(c):
+            stack.append(rel)
+        elif any_locals_writers and ".locals." in c and _locals_any_re.search(c):
+            stack.append(rel)
     while stack:
         rel = stack.pop()
         if rel in seeds:
@@ -1663,18 +2472,66 @@ def analyze_repository_taint(
     if not relevant:
         return [], {}
 
+    def is_known_class_token(mod: _Module, cls_token: str) -> bool:
+        head = cls_token.split(".", 1)[0]
+        tail = cls_token.rsplit(".", 1)[-1]
+        return head in mod.classes or head in mod.imports or head in mod.namespaces or tail[:1].isupper()
+
+    # Reuse cached module parses when file (mtime_ns, size) is unchanged
+    sig_map = file_sigs or {}
+    norm_changed = {_posix_norm(p) for p in changed_files} if changed_files is not None else None
+    config_changed = bool(
+        norm_changed
+        and any(Path(p).name in {"tsconfig.json", "jsconfig.json", "package.json"} for p in norm_changed)
+    )
+
     for rel in relevant:
         mod = modules[rel]
+        sig = sig_map.get(rel)
+        cached_pair = cache.parsed_modules.get(rel) if (cache is not None and sig is not None) else None
+        if cached_pair is not None and cached_pair[0] == sig and not config_changed:
+            prev_mod = cached_pair[1]
+            mod.code = prev_mod.code
+            mod.code_lines = prev_mod.code_lines
+            mod.line_starts = prev_mod.line_starts
+            mod.funcs = prev_mod.funcs
+            mod.this_fields = prev_mod.this_fields
+            mod.classes = prev_mod.classes
+            mod.export_alias.update(prev_mod.export_alias)
+            mod.has_source = prev_mod.has_source
+            if cache is not None:
+                cache.taint_parse_hits += 1
+            continue
+
         mod.code = _blank_non_code(mod.content, mod.python)
         mod.code_lines = mod.code.split("\n")
         starts = [0]
         for ln in mod.code_lines[:-1]:
             starts.append(starts[-1] + len(ln) + 1)
         mod.line_starts = starts
-        mod.has_source = bool(REQUEST_SOURCE_RE.search(mod.code))
-        found = _find_py_functions(mod.content) if mod.python else _find_js_functions(mod.code, mod.code_lines, starts)
+        if mod.python:
+            found, fields, classes = _find_py_functions(mod.content)
+            default_cls = None
+        else:
+            found, fields, classes, default_cls = _find_js_functions(mod.code, mod.code_lines, starts)
+        mod.this_fields = fields
+        mod.classes = classes
+        if default_cls:
+            mod.export_alias["default"] = default_cls
         for fn in found[:2000]:
+            if fn.class_name:
+                mod.funcs.setdefault(f"{fn.class_name}.{fn.name}", fn)
             mod.funcs.setdefault(fn.name, fn)
+        mod.has_source = bool(REQUEST_SOURCE_RE.search(mod.code)) or any(
+            bool(fn.source_param_names) for fn in found
+        )
+        if cache is not None and sig is not None:
+            cache.parsed_modules[rel] = (sig, mod)
+
+    if cache is not None:
+        for stale in list(cache.parsed_modules):
+            if stale not in modules:
+                del cache.parsed_modules[stale]
 
     def resolve_export(rel: str, name: str, depth: int = 0) -> Optional[FuncKey]:
         mod = modules.get(rel)
@@ -1694,7 +2551,47 @@ def analyze_repository_taint(
                 return hit
         return None
 
-    def resolve_call(mod: _Module, token: str) -> Optional[FuncKey]:
+    def resolve_class_export(rel: str, cls_name: str, depth: int = 0) -> Optional[Tuple[str, str]]:
+        mod = modules.get(rel)
+        if mod is None or rel not in relevant or depth > 6:
+            return None
+        cls_name = mod.export_alias.get(cls_name, cls_name)
+        if cls_name in mod.classes:
+            return (rel, cls_name)
+        if cls_name in mod.imports:
+            target, remote = mod.imports[cls_name]
+            hit = resolve_class_export(target, remote, depth + 1)
+            if hit:
+                return hit
+        for star in mod.star_exports:
+            hit = resolve_class_export(star, cls_name, depth + 1)
+            if hit:
+                return hit
+        return None
+
+    def resolve_class_method(mod: _Module, cls_token: str, method: str) -> Optional[FuncKey]:
+        parts = cls_token.split(".")
+        target_cls: Optional[Tuple[str, str]] = None
+        if len(parts) == 1:
+            target_cls = resolve_class_export(mod.rel, parts[0])
+        else:
+            for cut in range(len(parts) - 1, 0, -1):
+                prefix = ".".join(parts[:cut])
+                if prefix in mod.namespaces and cut == len(parts) - 1:
+                    target_cls = resolve_class_export(mod.namespaces[prefix], parts[-1])
+                    if target_cls:
+                        break
+        if not target_cls:
+            return None
+        t_rel, t_cls = target_cls
+        t_mod = modules.get(t_rel)
+        if t_mod and f"{t_cls}.{method}" in t_mod.funcs:
+            return (t_rel, f"{t_cls}.{method}")
+        return None
+
+    def resolve_call(
+        mod: _Module, token: str, instances: Optional[Dict[str, str]] = None
+    ) -> Optional[FuncKey]:
         if "." not in token:
             if token in mod.funcs:
                 return (mod.rel, token)
@@ -1704,32 +2601,92 @@ def analyze_repository_taint(
         parts = token.split(".")
         if parts[0] in ("this", "self") and len(parts) == 2:
             return (mod.rel, parts[1]) if parts[1] in mod.funcs else None
-        for cut in range(len(parts) - 1, 0, -1):  # longest namespace prefix first
+        if parts[0] in ("this", "self") and len(parts) == 3:
+            cls_tok = (instances or {}).get(f"{parts[0]}.{parts[1]}") or mod.this_fields.get(parts[1])
+            if cls_tok:
+                hit = resolve_class_method(mod, cls_tok, parts[2])
+                if hit:
+                    return hit
+        if len(parts) == 2:
+            cls_tok = (instances or {}).get(parts[0])
+            if cls_tok:
+                hit = resolve_class_method(mod, cls_tok, parts[1])
+                if hit:
+                    return hit
+            hit = resolve_class_method(mod, parts[0], parts[1])
+            if hit:
+                return hit
+        for cut in range(len(parts) - 1, 0, -1):
             prefix = ".".join(parts[:cut])
             if prefix in mod.namespaces and cut == len(parts) - 1:
                 return resolve_export(mod.namespaces[prefix], parts[-1])
         return None
 
-    def calls_in(mod: _Module, text: str) -> Iterable[Tuple[FuncKey, str, re.Match]]:
-        for cm in DOTTED_CALL_RE.finditer(text):
-            key = resolve_call(mod, cm.group(1))
+    def calls_in(
+        mod: _Module, text: str, instances: Optional[Dict[str, str]] = None
+    ) -> Iterable[Tuple[FuncKey, str, int, int]]:
+        for cm in NEW_INSTANCE_CALL_RE.finditer(text):
+            key = resolve_class_method(mod, cm.group(1), cm.group(2))
             if key:
-                yield key, cm.group(1).split(".")[-1], cm
+                yield key, cm.group(2), cm.start(), cm.end()
+        for cm in DOTTED_CALL_RE.finditer(text):
+            key = resolve_call(mod, cm.group(1), instances)
+            if key:
+                yield key, cm.group(1).split(".")[-1], cm.start(), cm.end()
+
+    # Collect repository-wide `req.locals.<k>` / `res.locals.<k>` writers receiving request input
+    tainted_locals: Dict[str, Tuple[str, int]] = {}
+    if any_locals_writers:
+        for rel in sorted(relevant):
+            mod = modules[rel]
+            if mod.python or ".locals." not in mod.code:
+                continue
+            local_vars: Set[str] = set()
+            for idx, ln in enumerate(mod.code_lines):
+                for _col, stmt in _split_js_statements(ln):
+                    lm = LOCALS_WRITE_RE.match(stmt)
+                    if lm:
+                        rhs = _strip_sanitized(lm.group(2))
+                        if REQUEST_SOURCE_RE.search(rhs) or any(_name_re(v).search(rhs) for v in local_vars):
+                            tainted_locals.setdefault(lm.group(1), (rel, idx + 1))
+                        continue
+                    dm = JS_DECL_RE.match(stmt) or JS_REASSIGN_RE.match(stmt)
+                    if dm:
+                        rhs = _strip_sanitized(dm.group(2))
+                        if REQUEST_SOURCE_RE.search(rhs) or any(_name_re(v).search(rhs) for v in local_vars):
+                            local_vars.add(dm.group(1))
+                    else:
+                        dsm = JS_DESTRUCT_RE.match(stmt)
+                        if dsm:
+                            rhs = _strip_sanitized(dsm.group(2))
+                            if REQUEST_SOURCE_RE.search(rhs) or any(_name_re(v).search(rhs) for v in local_vars):
+                                for part in dsm.group(1).split(","):
+                                    alias = (part.split(":", 1)[1] if ":" in part else part).split("=", 1)[0].strip().lstrip(".").strip()
+                                    if re.fullmatch(r"[A-Za-z_$][\w$]*", alias):
+                                        local_vars.add(alias)
 
     summaries: Dict[FuncKey, _FuncSummary] = {}
     cleared: Dict[str, Set[Tuple[int, str]]] = {}
-    Taint = Tuple[str, Optional[int]]
-    Hit = Tuple[TaintSink, str, int, str, Optional[int], Tuple[str, ...]]
+    # Taint entry: (desc, root, source_trace_steps, is_ip_only)
+    Taint = Tuple[str, Optional[int], Tuple[TraceStep, ...], bool]
+    Hit = Tuple[TaintSink, str, int, str, Optional[int], Tuple[str, ...], Tuple[TraceStep, ...], bool]
 
-    def run(mod: _Module, start: int, end: int, initial: Dict[str, Taint], in_function: bool) -> Tuple[List[Hit], Set[Optional[int]]]:
-        """Analyze lines [start, end] of `mod`; return (hits, roots reaching a `return`).
-        A hit is (sink, file, line, via-text, root, call chain); root None = real request input."""
+    def run(
+        mod: _Module,
+        start: int,
+        end: int,
+        initial: Dict[str, Taint],
+        in_function: bool,
+    ) -> Tuple[List[Hit], Set[Optional[int]], int]:
         python = mod.python
         code, code_lines, line_starts, lines, content = mod.code, mod.code_lines, mod.line_starts, mod.lines, mod.content
         sinks = PY_TAINT_SINKS if python else JS_TAINT_SINKS
         tainted: Dict[str, Taint] = dict(initial)
+        nosql_safe_vars: Set[str] = set()
+        instances: Dict[str, str] = {}
         hits: List[Hit] = []
         returned: Set[Optional[int]] = set()
+        return_line = 0
 
         def rhs_from(idx: int, first: str) -> str:
             text = first
@@ -1742,24 +2699,33 @@ def analyze_repository_taint(
                 text += "\n" + code_lines[k]
             return text
 
-        def taints_in(expr: str, depth: int = 0) -> List[Tuple[str, Optional[int]]]:
-            found: List[Tuple[str, Optional[int]]] = []
-            expr = _strip_sanitized(expr)
+        def taints_in(
+            expr: str,
+            cur_line: int,
+            depth: int = 0,
+            extra_san: Optional[Pattern[str]] = None,
+        ) -> List[Tuple[str, Optional[int], Tuple[TraceStep, ...], bool]]:
+            found: List[Tuple[str, Optional[int], Tuple[TraceStep, ...], bool]] = []
+            expr = _strip_sanitized(expr, extra_san)
             if depth < 3 and summaries:
                 spans: List[Tuple[int, int]] = []
-                for key, short, cm in calls_in(mod, expr):
+                for key, short, cstart, cend in calls_in(mod, expr, instances):
                     summ = summaries.get(key)
-                    if not summ or any(a <= cm.start() < b for a, b in spans):
+                    if not summ or any(a <= cstart < b for a, b in spans):
                         continue
-                    args_text = _extract_args(expr, cm.end(), False, False)
-                    spans.append((cm.start(), min(len(expr), cm.end() + len(args_text) + 1)))
+                    args_text = _extract_args(expr, cend, False, False)
+                    spans.append((cstart, min(len(expr), cend + len(args_text) + 1)))
                     if summ.returns_source:
-                        found.append((f" via the return value of `{short}()`", None))
+                        ret_ln = summ.return_line or (modules[key[0]].funcs[key[1]].start + 1)
+                        steps: Tuple[TraceStep, ...] = ((key[0], ret_ln, "return", f"return from {short}()"),)
+                        found.append((f" via the return value of `{short}()`", None, steps, False))
                     if summ.param_returns:
                         for i, arg in enumerate(_split_top_level(args_text)):
                             if i in summ.param_returns:
-                                for via, root in taints_in(arg, depth + 1):
-                                    found.append((f" via `{short}()`{via}", root))
+                                for via, root, src_steps, ip_only in taints_in(arg, cur_line, depth + 1, extra_san):
+                                    ret_ln = summ.return_line or (modules[key[0]].funcs[key[1]].start + 1)
+                                    hop: TraceStep = (key[0], ret_ln, "return", f"return from {short}()")
+                                    found.append((f" via `{short}()`{via}", root, src_steps + (hop,), ip_only))
                 if spans:
                     chars = list(expr)
                     for a, b in spans:
@@ -1768,129 +2734,257 @@ def analyze_repository_taint(
                                 chars[k] = " "
                     expr = "".join(chars)
             if REQUEST_SOURCE_RE.search(expr):
-                found.insert(0, ("", None))
-            for name, (desc, root) in tainted.items():
+                ip_only = bool(REQ_IP_RE.search(expr)) and not bool(NON_IP_SOURCE_RE.search(expr))
+                src_step: TraceStep = (mod.rel, cur_line, "source", "request input")
+                found.insert(0, ("", None, (src_step,), ip_only))
+            if not python and tainted_locals and ".locals." in expr:
+                for lm in LOCALS_READ_RE.finditer(expr):
+                    loc_key = lm.group(1)
+                    if loc_key in tainted_locals:
+                        w_file, w_line = tainted_locals[loc_key]
+                        src_step = (w_file, w_line, "source", f"res.locals.{loc_key}")
+                        found.append((f" via `res.locals.{loc_key}` (set in `{w_file}` on line {w_line})", None, (src_step,), False))
+            for name, (desc, root, src_steps, ip_only) in tainted.items():
+                if extra_san is not None and name in nosql_safe_vars:
+                    continue
                 if _name_re(name).search(expr):
-                    found.append((f" via `{name}` ({desc})", root))
+                    found.append((f" via `{name}` ({desc})", root, src_steps, ip_only))
             return found
+
+        # Pre-seed function-level source parameters in main pass when entering a handler line
+        fn_source_by_start: Dict[int, _FuncInfo] = {}
+        if not in_function:
+            for fn in mod.funcs.values():
+                if fn.source_param_names:
+                    fn_source_by_start[fn.start] = fn
 
         for idx in range(start, min(end, len(code_lines) - 1) + 1):
             ln = code_lines[idx]
+            cur_line = idx + 1
+            if not in_function and idx in fn_source_by_start:
+                fn_s = fn_source_by_start[idx]
+                for sp in fn_s.source_param_names:
+                    tainted[sp] = (
+                        f"framework source parameter `{sp}` of `{fn_s.name}()`",
+                        None,
+                        ((mod.rel, cur_line, "source", f"parameter {sp}"),),
+                        False,
+                    )
             if python and not in_function and PY_DEF_RE.match(ln):
-                tainted.clear()
-                continue
+                if idx not in fn_source_by_start:
+                    tainted.clear()
+                    nosql_safe_vars.clear()
+                    continue
             raw = lines[idx] if idx < len(lines) else ""
 
-            # 1) Sinks on this line, with the taint state before this line's assignment.
-            for sink in sinks:
-                for m in sink.pattern.finditer(raw):
-                    abs_start = line_starts[idx] + m.start()
-                    if abs_start >= len(code) or code[abs_start] == " ":
-                        continue  # inside a comment or string literal
-                    args_start = line_starts[idx] + m.end()
-                    args = _extract_args(code, args_start, sink.first_arg_only, sink.until_eol)
-                    if sink.require and not sink.require.search(code[abs_start:args_start] + args):
-                        continue
-                    if sink.skip_if and sink.skip_if.search(args):
-                        continue
-                    if sink.skip_if_raw and sink.skip_if_raw.search(content[args_start: args_start + len(args)]):
-                        continue
-                    found = taints_in(args)
-                    if not found:
-                        if not in_function and REQUEST_SOURCE_RE.search(args):
-                            cleared.setdefault(mod.rel, set()).add((idx + 1, sink.rule_id))
-                        continue
-                    for via, root in found:
-                        hits.append((sink, mod.rel, idx, via, root, ()))
-                    break
+            # Track regex validation guards (`if (!/^[a-z]+$/.test(v)) return;`)
+            gm = PY_REGEX_GUARD_RE.match(ln) if python else JS_REGEX_GUARD_RE.match(ln)
+            if gm and gm.group(1) in tainted:
+                del tainted[gm.group(1)]
+                nosql_safe_vars.discard(gm.group(1))
 
-            # 2) Calls to summarized functions (here or imported) whose parameters reach a sink.
-            for key, short, cm in calls_in(mod, ln):
-                summ = summaries.get(key)
-                if not summ or not summ.param_sinks:
-                    continue
-                if re.search(r"(?:function|def)\s*\*?\s*$", ln[: cm.start()]):
-                    continue  # the definition itself
-                args_text = _extract_args(code, line_starts[idx] + cm.end(), False, False)
-                after_close = line_starts[idx] + cm.end() + len(args_text) + 1
-                if not python and re.match(r"\s*(?::[^{;=]+)?\{", code[after_close: after_close + 120]):
-                    continue  # a class method definition, not a call
-                fn = modules[key[0]].funcs[key[1]]
-                bound: Dict[int, str] = {}
-                for pos, arg in enumerate(_split_top_level(args_text)):
-                    kw = re.match(r"\s*([A-Za-z_]\w*)\s*=(?!=)(.*)$", arg, re.S) if python else None
-                    if kw and kw.group(1) in fn.param_labels:
-                        bound[fn.param_labels.index(kw.group(1))] = kw.group(2)
-                    else:
-                        bound.setdefault(pos, arg)
-                where = f"on line {idx + 1}"
-                for i, arg in bound.items():
-                    for sink, sink_file, sink_line, label, chain in summ.param_sinks.get(i, []):
-                        place = where if sink_file == mod.rel else f"in `{mod.rel}` {where}"
-                        for via, root in taints_in(arg):
-                            hits.append(
-                                (
-                                    sink,
-                                    sink_file,
-                                    sink_line,
-                                    f" via `{short}()` parameter `{label}`{_describe_chain(chain)}"
-                                    f" (called with request input {place}){via}",
+            # Track inline Python comprehension / for-loop iteration over tainted collections
+            if python:
+                flm = PY_FOR_LOOP_RE.match(ln)
+                if flm:
+                    iter_hits = taints_in(flm.group(2), cur_line)
+                    if iter_hits:
+                        root = None if any(r is None for _, r, _, _ in iter_hits) else iter_hits[0][1]
+                        tainted[flm.group(1)] = (
+                            f"iterated from request input on line {cur_line}" if root is None else "derived from a parameter",
+                            root,
+                            iter_hits[0][2],
+                            all(ip for _, _, _, ip in iter_hits),
+                        )
+
+            # Statement-level processing for JS/TS (tracks single-line arrows and `;`-chained statements)
+            stmts = [(0, ln)] if python else _split_js_statements(ln)
+            for col_offset, stmt in stmts:
+                # Track class instance assignments (`const svc = new UserService()`, `this.svc = new ...`, `svc = UserService()`)
+                if python:
+                    im = PY_INST_ASSIGN_RE.match(stmt)
+                    if im and is_known_class_token(mod, im.group(2)):
+                        instances[im.group(1)] = im.group(2)
+                else:
+                    im = JS_NEW_ASSIGN_RE.match(stmt)
+                    if im:
+                        instances[im.group(1)] = im.group(2)
+
+                # Track callback bindings (`taintedItems.map((item) => fetch(item))`)
+                temp_bound: List[Tuple[str, Optional[Taint]]] = []
+                if not python:
+                    cbm = JS_CALLBACK_BIND_RE.search(stmt)
+                    if cbm:
+                        coll_expr = cbm.group(1)
+                        cb_param = cbm.group(2) or cbm.group(3)
+                        if cb_param:
+                            coll_hits = taints_in(coll_expr, cur_line)
+                            if coll_hits:
+                                root = None if any(r is None for _, r, _, _ in coll_hits) else coll_hits[0][1]
+                                temp_bound.append((cb_param, tainted.get(cb_param)))
+                                tainted[cb_param] = (
+                                    f"callback item from request input on line {cur_line}" if root is None else "derived from a parameter",
                                     root,
-                                    (short,) + chain,
+                                    coll_hits[0][2],
+                                    all(ip for _, _, _, ip in coll_hits),
                                 )
+                else:
+                    comp_m = PY_COMP_FOR_RE.search(stmt)
+                    if comp_m:
+                        comp_hits = taints_in(comp_m.group(2), cur_line)
+                        if comp_hits:
+                            root = None if any(r is None for _, r, _, _ in comp_hits) else comp_hits[0][1]
+                            temp_bound.append((comp_m.group(1), tainted.get(comp_m.group(1))))
+                            tainted[comp_m.group(1)] = (
+                                f"comprehension item from request input on line {cur_line}" if root is None else "derived from a parameter",
+                                root,
+                                comp_hits[0][2],
+                                all(ip for _, _, _, ip in comp_hits),
                             )
 
-            # 3) Returns (for function summaries).
-            if in_function:
-                rm = re.match(r"^\s*return\b(.*)$", ln)
-                if rm:
-                    for _, root in taints_in(rhs_from(idx, rm.group(1))):
-                        returned.add(root)
+                stmt_raw = raw[col_offset: col_offset + len(stmt)] if col_offset < len(raw) else ""
 
-            # 4) Assignments: track variables that receive request input.
-            targets: List[str] = []
-            rhs = ""
-            is_decl = False
-            if python:
-                m = PY_ASSIGN_RE.match(ln)
-                if m and not ln.rstrip().endswith(","):  # skip keyword arguments in multi-line calls
-                    targets = [t.strip() for t in m.group(1).split(",")]
-                    rhs = rhs_from(idx, m.group(2))
-            else:
-                m = JS_DESTRUCT_RE.match(ln)
-                if m:
-                    for part in m.group(1).split(","):
-                        part = part.strip().lstrip(".").strip()
-                        if not part:
+                # 1) Sinks on this statement
+                for sink in sinks:
+                    for m in sink.pattern.finditer(stmt_raw):
+                        abs_start = line_starts[idx] + col_offset + m.start()
+                        if abs_start >= len(code) or code[abs_start] == " ":
                             continue
-                        alias = part.split(":", 1)[1] if ":" in part else part
-                        alias = alias.split("=", 1)[0].strip()
-                        if re.fullmatch(r"[A-Za-z_$][\w$]*", alias):
-                            targets.append(alias)
-                    rhs = rhs_from(idx, m.group(2))
-                    is_decl = True
-                else:
-                    m = JS_DECL_RE.match(ln)
-                    if m:
-                        targets = [m.group(1)]
+                        args_start = line_starts[idx] + col_offset + m.end()
+                        args = _extract_args(code, args_start, sink.first_arg_only, sink.until_eol)
+                        if not python and len(stmts) > 1 and ";" in args:
+                            args = args.split(";", 1)[0]
+                        raw_args = content[args_start: args_start + len(args)]
+                        if sink.require and not sink.require.search(code[abs_start:args_start] + args):
+                            continue
+                        if sink.require_raw and not sink.require_raw.search(raw_args):
+                            continue
+                        if sink.skip_if and sink.skip_if.search(args):
+                            continue
+                        if sink.skip_if_raw and sink.skip_if_raw.search(raw_args):
+                            continue
+                        found = taints_in(args, cur_line, 0, sink.extra_sanitizer)
+                        if not found:
+                            if not in_function and REQUEST_SOURCE_RE.search(args):
+                                cleared.setdefault(mod.rel, set()).add((cur_line, sink.rule_id))
+                            continue
+                        for via, root, src_steps, ip_only in found:
+                            sink_step: TraceStep = (mod.rel, cur_line, "sink", sink.rule_id)
+                            hits.append((sink, mod.rel, idx, via, root, (), src_steps + (sink_step,), ip_only))
+                        break
+
+                # 2) Calls to summarized functions (local, imported, or class instance methods)
+                for key, short, cstart, cend in calls_in(mod, stmt, instances):
+                    summ = summaries.get(key)
+                    if not summ or not summ.param_sinks:
+                        continue
+                    if re.search(r"(?:function|def)\s*\*?\s*$", stmt[:cstart]):
+                        continue
+                    args_text = _extract_args(code, line_starts[idx] + col_offset + cend, False, False)
+                    after_close = line_starts[idx] + col_offset + cend + len(args_text) + 1
+                    if not python and re.match(r"\s*(?::[^{;=]+)?\{", code[after_close: after_close + 120]):
+                        continue
+                    fn = modules[key[0]].funcs[key[1]]
+                    bound: Dict[int, str] = {}
+                    for pos, arg in enumerate(_split_top_level(args_text)):
+                        kw = re.match(r"\s*([A-Za-z_]\w*)\s*=(?!=)(.*)$", arg, re.S) if python else None
+                        if kw and kw.group(1) in fn.param_labels:
+                            bound[fn.param_labels.index(kw.group(1))] = kw.group(2)
+                        else:
+                            bound.setdefault(pos, arg)
+                    where = f"on line {cur_line}"
+                    for i, arg in bound.items():
+                        for sink, sink_file, sink_line, label, chain, inner_trace in summ.param_sinks.get(i, []):
+                            place = where if sink_file == mod.rel else f"in `{mod.rel}` {where}"
+                            for via, root, src_steps, ip_only in taints_in(arg, cur_line, 0, sink.extra_sanitizer):
+                                call_step: TraceStep = (mod.rel, cur_line, "call", f"{short}({label})")
+                                full_trace = src_steps + (call_step,) + inner_trace
+                                hits.append(
+                                    (
+                                        sink,
+                                        sink_file,
+                                        sink_line,
+                                        f" via `{short}()` parameter `{label}`{_describe_chain(chain)}"
+                                        f" (called with request input {place}){via}",
+                                        root,
+                                        (short,) + chain,
+                                        full_trace,
+                                        ip_only,
+                                    )
+                                )
+
+                # 3) Returns (for function summaries)
+                if in_function:
+                    rm = re.match(r"^\s*return\b(.*)$", stmt)
+                    if rm:
+                        ret_expr = rm.group(1) if len(stmts) > 1 else rhs_from(idx, rm.group(1))
+                        ret_hits = taints_in(ret_expr, cur_line)
+                        if ret_hits:
+                            return_line = return_line or cur_line
+                            for _, root, _, _ in ret_hits:
+                                returned.add(root)
+
+                # 4) Assignments: track variables receiving request input
+                targets: List[str] = []
+                rhs = ""
+                is_decl = False
+                if python:
+                    m = PY_ASSIGN_RE.match(stmt)
+                    if m and not stmt.rstrip().endswith(","):
+                        targets = [t.strip() for t in m.group(1).split(",")]
                         rhs = rhs_from(idx, m.group(2))
+                else:
+                    m = JS_DESTRUCT_RE.match(stmt)
+                    if m:
+                        for part in m.group(1).split(","):
+                            part = part.strip().lstrip(".").strip()
+                            if not part:
+                                continue
+                            alias = part.split(":", 1)[1] if ":" in part else part
+                            alias = alias.split("=", 1)[0].strip()
+                            if re.fullmatch(r"[A-Za-z_$][\w$]*", alias):
+                                targets.append(alias)
+                        rhs = m.group(2) if len(stmts) > 1 else rhs_from(idx, m.group(2))
                         is_decl = True
                     else:
-                        m = JS_REASSIGN_RE.match(ln)
-                        if m and m.group(1) not in {"return", "yield", "await", "typeof"}:
+                        m = JS_DECL_RE.match(stmt)
+                        if m:
                             targets = [m.group(1)]
-                            rhs = rhs_from(idx, m.group(2))
-            if not targets:
-                continue
-            found_rhs = taints_in(rhs)
-            for t in targets:
-                if found_rhs:
-                    root = None if any(r is None for _, r in found_rhs) else found_rhs[0][1]
-                    desc = f"assigned from request input on line {idx + 1}" if root is None else "derived from a parameter"
-                    tainted[t] = (desc, root)
-                elif is_decl and t in tainted:
-                    del tainted[t]  # a fresh declaration with a clean value starts a new variable
-        return hits, returned
+                            rhs = m.group(2) if len(stmts) > 1 else rhs_from(idx, m.group(2))
+                            is_decl = True
+                        else:
+                            m = JS_REASSIGN_RE.match(stmt)
+                            if m and m.group(1) not in {"return", "yield", "await", "typeof"}:
+                                targets = [m.group(1)]
+                                rhs = m.group(2) if len(stmts) > 1 else rhs_from(idx, m.group(2))
+                if targets:
+                    found_rhs = taints_in(rhs, cur_line)
+                    coerce_pat = PY_NOSQL_COERCE_RE if python else NOSQL_COERCE_RE
+                    coerced_rhs = bool(found_rhs) and not taints_in(rhs, cur_line, 0, coerce_pat)
+                    for t in targets:
+                        if found_rhs:
+                            root = None if any(r is None for _, r, _, _ in found_rhs) else found_rhs[0][1]
+                            desc = f"assigned from request input on line {cur_line}" if root is None else "derived from a parameter"
+                            src_steps = found_rhs[0][2]
+                            ip_only = all(ip for _, _, _, ip in found_rhs)
+                            tainted[t] = (desc, root, src_steps, ip_only)
+                            if coerced_rhs:
+                                nosql_safe_vars.add(t)
+                            else:
+                                nosql_safe_vars.discard(t)
+                        elif is_decl and t in tainted:
+                            del tainted[t]
+                            nosql_safe_vars.discard(t)
+
+                # Restore temporary inline callback/comprehension bindings unless the callback body spans multiple lines
+                if temp_bound and (python or (stmt.count("{") <= stmt.count("}"))):
+                    for nm, prev in temp_bound:
+                        if prev is None:
+                            tainted.pop(nm, None)
+                        else:
+                            tainted[nm] = prev
+
+        return hits, returned, return_line
 
     def summarize(key: FuncKey) -> _FuncSummary:
         mod = modules[key[0]]
@@ -1898,21 +2992,36 @@ def analyze_repository_taint(
         initial: Dict[str, Taint] = {}
         for i, names in enumerate(fn.params):
             for nm in names:
-                initial[nm] = (f"parameter `{fn.param_labels[i]}` of `{fn.name}()`", i)
-        hits, returned = run(mod, fn.start, fn.end, initial, True)
-        if fn.expr_body is not None:  # expression-bodied arrows return their expression
+                if nm in fn.source_param_names:
+                    initial[nm] = (
+                        f"framework source parameter `{nm}` of `{fn.name}()`",
+                        None,
+                        ((mod.rel, fn.start + 1, "source", f"parameter {nm}"),),
+                        False,
+                    )
+                else:
+                    initial[nm] = (f"parameter `{fn.param_labels[i]}` of `{fn.name}()`", i, (), False)
+        hits, returned, ret_line = run(mod, fn.start, fn.end, initial, True)
+        if fn.expr_body is not None:
             for i, names in enumerate(fn.params):
                 if any(_name_re(nm).search(fn.expr_body) for nm in names):
-                    returned.add(i)
+                    if any(nm in fn.source_param_names for nm in names):
+                        returned.add(None)
+                    else:
+                        returned.add(i)
             if REQUEST_SOURCE_RE.search(fn.expr_body):
                 returned.add(None)
-        param_sinks: Dict[int, List[Tuple[TaintSink, str, int, str, Tuple[str, ...]]]] = {}
-        for sink, sink_file, line_idx, _via, root, chain in hits:
-            if root is not None and fn.name not in chain:  # ignore recursion
-                entry = (sink, sink_file, line_idx, fn.param_labels[root], chain)
-                if entry not in param_sinks.setdefault(root, []):
+            ret_line = ret_line or (fn.start + 1)
+        param_sinks: Dict[int, List[Tuple[TaintSink, str, int, str, Tuple[str, ...], Tuple[TraceStep, ...]]]] = {}
+        for sink, sink_file, line_idx, _via, root, chain, trace, _ip in hits:
+            if root is not None and fn.name not in chain:
+                entry = (sink, sink_file, line_idx, fn.param_labels[root], chain, trace)
+                if not any(
+                    e[0].rule_id == entry[0].rule_id and e[1] == entry[1] and e[2] == entry[2]
+                    for e in param_sinks.setdefault(root, [])
+                ):
                     param_sinks[root].append(entry)
-        return _FuncSummary(param_sinks, {r for r in returned if r is not None}, None in returned)
+        return _FuncSummary(param_sinks, {r for r in returned if r is not None}, None in returned, ret_line)
 
     def summary_key(summ: _FuncSummary) -> Tuple[object, ...]:
         return (
@@ -1921,18 +3030,36 @@ def analyze_repository_taint(
             summ.returns_source,
         )
 
-    # Worklist over every function in the relevant modules: when a summary changes, its callers
-    # (in any file) are re-analyzed, so chains of any depth and across files resolve.
     all_keys: List[FuncKey] = [(rel, name) for rel in sorted(relevant) for name in modules[rel].funcs]
     callers: Dict[FuncKey, Set[FuncKey]] = {key: set() for key in all_keys}
     for key in all_keys:
         mod = modules[key[0]]
         fn = mod.funcs[key[1]]
         region = "\n".join(mod.code_lines[fn.start: fn.end + 1])
-        for callee, _short, _cm in calls_in(mod, region):
+        for callee, _short, _s, _e in calls_in(mod, region):
             if callee != key and callee in callers:
                 callers[callee].add(key)
-    worklist = list(reversed(all_keys))  # later definitions are often callees
+
+    # Incremental watch-mode summary invalidation via reverse importer graph
+    invalidated_mods: Optional[Set[str]] = None
+    if cache is not None and norm_changed is not None and not config_changed:
+        invalidated_mods = set()
+        inv_stack = [r for r in norm_changed if r in modules]
+        while inv_stack:
+            cur = inv_stack.pop()
+            if cur in invalidated_mods:
+                continue
+            invalidated_mods.add(cur)
+            inv_stack.extend(importers.get(cur, ()))
+        for key in all_keys:
+            if key[0] not in invalidated_mods and key in cache.summaries:
+                summaries[key] = cache.summaries[key]
+                cache.taint_summary_hits += 1
+
+    if invalidated_mods is not None:
+        worklist = [k for k in reversed(all_keys) if k[0] in invalidated_mods or k not in summaries]
+    else:
+        worklist = list(reversed(all_keys))
     queued = set(worklist)
     budget = 20 * len(worklist) + 50
     while worklist and budget > 0:
@@ -1948,31 +3075,50 @@ def analyze_repository_taint(
                     worklist.append(caller)
                     queued.add(caller)
 
-    # Main pass: modules where request input can start (it appears there, or the module calls a
-    # function that returns request input). Only real request input (root None) is reported.
+    if cache is not None:
+        for k, v in summaries.items():
+            cache.summaries[k] = v
+        for k in list(cache.summaries):
+            if k[0] not in modules:
+                del cache.summaries[k]
+
+    def _dedup_trace(steps: Tuple[TraceStep, ...]) -> List[Dict[str, object]]:
+        deduped: List[Dict[str, object]] = []
+        seen_t: Set[Tuple[str, int, str]] = set()
+        for f_path, ln_no, role, label in steps:
+            k = (f_path, ln_no, role)
+            if k in seen_t:
+                continue
+            seen_t.add(k)
+            deduped.append({"file": f_path, "line": ln_no, "role": role, "label": label})
+        return deduped
+
     results: List[Finding] = []
     seen_keys: Set[Tuple[str, int, str]] = set()
     for rel in sorted(relevant):
         mod = modules[rel]
-        if not mod.has_source and not any(
-            summaries.get(key) and summaries[key].returns_source for key, _s, _m in calls_in(mod, mod.code)
+        has_locals_read = bool(tainted_locals) and not mod.python and ".locals." in mod.code
+        if not mod.has_source and not has_locals_read and not any(
+            summaries.get(key) and summaries[key].returns_source for key, _s, _a, _b in calls_in(mod, mod.code)
         ):
             continue
-        hits, _ = run(mod, 0, len(mod.code_lines) - 1, {}, False)
-        for sink, sink_file, line_idx, via, root, _chain in hits:
+        hits, _, _ = run(mod, 0, len(mod.code_lines) - 1, {}, False)
+        for sink, sink_file, line_idx, via, root, _chain, trace, ip_only in hits:
             if root is not None or (sink_file, line_idx, sink.rule_id) in seen_keys:
                 continue
             seen_keys.add((sink_file, line_idx, sink.rule_id))
             sink_lines = modules[sink_file].lines
+            sev = _lower_severity(sink.severity) if ip_only else sink.severity
             results.append(
                 Finding(
-                    severity=sink.severity,
+                    severity=sev,
                     category=sink.category,
                     rule_id=sink.rule_id,
                     file=sink_file,
                     line=line_idx + 1,
                     message=sink.message.format(via=via),
                     snippet=(sink_lines[line_idx] if line_idx < len(sink_lines) else "").strip()[:120],
+                    trace=_dedup_trace(trace),
                 )
             )
     reported = {(f.file, f.line, f.rule_id) for f in results}
@@ -1981,243 +3127,283 @@ def analyze_repository_taint(
     }
 
 
-def scan_repository(
-    root: Path,
-    max_findings: int = 250,
-    ignore_patterns: Optional[List[str]] = None,
-) -> Dict[str, object]:
-    patterns = ignore_patterns or []
-    metadata = detect_project_metadata(root)
-    findings: List[Finding] = []
-    ext_counts: Counter[str] = Counter()
-    brand_hex_counts: Counter[str] = Counter()
-    visited_paths: List[str] = []
-    taint_inputs: List[Tuple[str, str, List[str], str]] = []
-    total_files = 0
+_SKIPPED_BASENAMES = {
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "scan_slop.py",
+    "benchmark_scanner.py",
+    "verify_runtime.mjs",
+}
 
-    for path in iter_repo_files(root, patterns):
-        rel = path.relative_to(root).as_posix()
-        ext = path.suffix.lower()
-        total_files += 1
-        visited_paths.append(rel)
-        if ext:
-            ext_counts[ext] += 1
 
-        if path.name in {
-            "package-lock.json",
-            "pnpm-lock.yaml",
-            "yarn.lock",
-            "scan_slop.py",
-            "benchmark_scanner.py",
-            "verify_runtime.mjs",
-        }:
-            continue
+def _scan_single_file_worker(
+    task: Tuple[str, str, str, int, int, int]
+) -> Tuple[
+    str,
+    int,
+    int,
+    List[Finding],
+    Dict[int, Dict[str, str]],
+    List[str],
+    Optional[Tuple[str, str, List[str], str]],
+]:
+    """Top-level picklable worker for scanning one file (used by `--jobs N`)."""
+    path_str, rel, ext, mtime_ns, size, max_findings = task
+    path = Path(path_str)
+    file_findings: List[Finding] = []
+    file_ignores: Dict[int, Dict[str, str]] = {}
+    brand_hexes: List[str] = []
+    taint_input: Optional[Tuple[str, str, List[str], str]] = None
 
-        if path.name == ".env" or (
-            path.name.startswith(".env.")
-            and not any(path.name.endswith(s) for s in (".example", ".sample", ".template"))
-        ):
-            findings.append(
-                Finding(
-                    severity="Critical",
-                    category="Security & API",
-                    rule_id="committed-env-file",
-                    file=rel,
-                    line=1,
-                    message="Environment secret file present in repository tree; confirm it is gitignored and never committed",
-                    snippet=path.name,
-                )
+    if path.name == ".env" or (
+        path.name.startswith(".env.")
+        and not any(path.name.endswith(s) for s in (".example", ".sample", ".template"))
+    ):
+        file_findings.append(
+            Finding(
+                severity="Critical",
+                category="Security & API",
+                rule_id="committed-env-file",
+                file=rel,
+                line=1,
+                message="Environment secret file present in repository tree; confirm it is gitignored and never committed",
+                snippet=path.name,
             )
+        )
 
-        if ext in TEXT_EXTENSIONS and DUPLICATE_NAME_RE.search(path.stem):
-            findings.append(
+    if ext in TEXT_EXTENSIONS and DUPLICATE_NAME_RE.search(path.stem):
+        file_findings.append(
+            Finding(
+                severity="Medium",
+                category="AI Slop",
+                rule_id="duplicate-filename",
+                file=rel,
+                line=1,
+                message="Suspicious versioned/backup filename; check for orphaned duplicate module",
+                snippet=path.name,
+            )
+        )
+
+    if ext not in TEXT_EXTENSIONS or size > MAX_FILE_BYTES:
+        return (rel, mtime_ns, size, file_findings, file_ignores, brand_hexes, taint_input)
+
+    try:
+        content = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return (rel, mtime_ns, size, file_findings, file_ignores, brand_hexes, taint_input)
+
+    lines = content.splitlines()
+    line_count = len(lines)
+    file_ignores = extract_inline_ignores(lines, content)
+
+    if ext in STYLE_EXTENSIONS:
+        for match in HEX_COLOR_RE.findall(content):
+            if is_non_neutral_brand_hex(match):
+                brand_hexes.append(normalize_hex(match))
+
+        if line_count > 450:
+            file_findings.append(
                 Finding(
                     severity="Medium",
-                    category="AI Slop",
-                    rule_id="duplicate-filename",
+                    category="UI/UX & CSS",
+                    rule_id="oversized-stylesheet",
                     file=rel,
                     line=1,
-                    message="Suspicious versioned/backup filename; check for orphaned duplicate module",
-                    snippet=path.name,
-                )
-            )
-
-        if ext not in TEXT_EXTENSIONS:
-            continue
-
-        try:
-            if path.stat().st_size > MAX_FILE_BYTES:
-                continue
-            content = path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-
-        lines = content.splitlines()
-        line_count = len(lines)
-
-        # Extract candidate brand colors from stylesheets
-        if ext in STYLE_EXTENSIONS:
-            for match in HEX_COLOR_RE.findall(content):
-                if is_non_neutral_brand_hex(match):
-                    brand_hex_counts[normalize_hex(match)] += 1
-
-            if line_count > 450:
-                findings.append(
-                    Finding(
-                        severity="Medium",
-                        category="UI/UX & CSS",
-                        rule_id="oversized-stylesheet",
-                        file=rel,
-                        line=1,
-                        message=f"Stylesheet is {line_count} lines; inspect for dead/duplicated CSS rules",
-                        snippet=f"{line_count} lines",
-                    )
-                )
-            important_count = len(re.findall(r"!important\b", content))
-            if important_count >= 5:
-                findings.append(
-                    Finding(
-                        severity="Medium",
-                        category="UI/UX & CSS",
-                        rule_id="css-important-overuse",
-                        file=rel,
-                        line=1,
-                        message=f"Found {important_count} `!important` declarations; possible CSS specificity war",
-                        snippet=f"{important_count}x !important",
-                    )
-                )
-        elif ext in UI_EXTENSIONS and line_count > 650:
-            findings.append(
-                Finding(
-                    severity="Low",
-                    category="AI Slop",
-                    rule_id="monolithic-ui-file",
-                    file=rel,
-                    line=1,
-                    message=f"UI module is {line_count} lines; review for tangled state or bloated patches",
+                    message=f"Stylesheet is {line_count} lines; inspect for dead/duplicated CSS rules",
                     snippet=f"{line_count} lines",
                 )
             )
-
-        # HTML SEO & viewport checks on entry documents
-        if ext == ".html" and re.search(r"<head\b", content, re.IGNORECASE):
-            if not re.search(r'<meta[^>]+name=["\']description["\']', content, re.IGNORECASE):
-                findings.append(
-                    Finding(
-                        severity="Medium",
-                        category="Performance & SEO",
-                        rule_id="html-missing-meta-description",
-                        file=rel,
-                        line=1,
-                        message="HTML document is missing `<meta name=\"description\">` for search/social previews",
-                        snippet="<head>",
-                    )
+        important_count = len(re.findall(r"!important\b", content))
+        if important_count >= 5:
+            file_findings.append(
+                Finding(
+                    severity="Medium",
+                    category="UI/UX & CSS",
+                    rule_id="css-important-overuse",
+                    file=rel,
+                    line=1,
+                    message=f"Found {important_count} `!important` declarations; possible CSS specificity war",
+                    snippet=f"{important_count}x !important",
                 )
-            if not re.search(r'<meta[^>]+name=["\']viewport["\']', content, re.IGNORECASE):
-                findings.append(
-                    Finding(
-                        severity="High",
-                        category="Performance & SEO",
-                        rule_id="html-missing-viewport",
-                        file=rel,
-                        line=1,
-                        message="HTML document is missing `<meta name=\"viewport\">`; mobile layout will not scale properly",
-                        snippet="<head>",
-                    )
-                )
-
-        # Heuristic: fetch() calls without AbortController/signal/timeout
-        # (comments and string text are blanked first so mentions of fetch() don't count)
-        fetch_code = (
-            _blank_non_code(content, False)
-            if ext in {".ts", ".tsx", ".js", ".jsx"} and "fetch" in content
-            else ""
+            )
+    elif ext in UI_EXTENSIONS and line_count > 650:
+        file_findings.append(
+            Finding(
+                severity="Low",
+                category="AI Slop",
+                rule_id="monolithic-ui-file",
+                file=rel,
+                line=1,
+                message=f"UI module is {line_count} lines; review for tangled state or bloated patches",
+                snippet=f"{line_count} lines",
+            )
         )
-        if fetch_code and re.search(r"\bfetch\s*\(", fetch_code):
-            if not re.search(r"(?:AbortController|AbortSignal|signal\s*:|timeout)", content):
-                first_fetch = next(
-                    (
-                        idx
-                        for idx, ln in enumerate(fetch_code.split("\n"), 1)
-                        if re.search(r"\bfetch\s*\(", ln)
-                    ),
-                    1,
+
+    if ext == ".html" and re.search(r"<head\b", content, re.IGNORECASE):
+        if not re.search(r'<meta[^>]+name=["\']description["\']', content, re.IGNORECASE):
+            file_findings.append(
+                Finding(
+                    severity="Medium",
+                    category="Performance & SEO",
+                    rule_id="html-missing-meta-description",
+                    file=rel,
+                    line=1,
+                    message="HTML document is missing `<meta name=\"description\">` for search/social previews",
+                    snippet="<head>",
                 )
-                findings.append(
-                    Finding(
-                        severity="Medium",
-                        category="AI Integration",
-                        rule_id="fetch-without-timeout",
-                        file=rel,
-                        line=first_fetch,
-                        message="File uses `fetch()` with no visible timeout or AbortSignal; verify request cancellation",
-                        snippet=lines[first_fetch - 1].strip()[:120],
+            )
+        if not re.search(r'<meta[^>]+name=["\']viewport["\']', content, re.IGNORECASE):
+            file_findings.append(
+                Finding(
+                    severity="High",
+                    category="Performance & SEO",
+                    rule_id="html-missing-viewport",
+                    file=rel,
+                    line=1,
+                    message="HTML document is missing `<meta name=\"viewport\">`; mobile layout will not scale properly",
+                    snippet="<head>",
+                )
+            )
+
+    if (
+        ext in {".ts", ".tsx", ".js", ".jsx"}
+        and "fetch" in content
+        and re.search(r"\bfetch\s*\(", content)
+        and not re.search(r"(?:AbortController|AbortSignal|signal\s*:|timeout)", content)
+    ):
+        fetch_code = _blank_non_code(content, False)
+        if re.search(r"\bfetch\s*\(", fetch_code):
+            first_fetch = next(
+                (
+                    idx
+                    for idx, ln in enumerate(fetch_code.split("\n"), 1)
+                    if re.search(r"\bfetch\s*\(", ln)
+                ),
+                1,
+            )
+            file_findings.append(
+                Finding(
+                    severity="Medium",
+                    category="AI Integration",
+                    rule_id="fetch-without-timeout",
+                    file=rel,
+                    line=first_fetch,
+                    message="File uses `fetch()` with no visible timeout or AbortSignal; verify request cancellation",
+                    snippet=lines[first_fetch - 1].strip()[:120],
+                )
+            )
+
+    if ext in CODE_EXTENSIONS and re.search(
+        r"(?:generateContent|chat\.completions\.create|messages\.create|generateText|streamText)\s*\(",
+        content,
+    ):
+        if not re.search(r"(?:maxOutputTokens|max_tokens|maxTokens)", content):
+            first_ai = next(
+                (
+                    idx
+                    for idx, ln in enumerate(lines, 1)
+                    if re.search(
+                        r"(?:generateContent|chat\.completions\.create|messages\.create|generateText|streamText)\s*\(",
+                        ln,
                     )
+                ),
+                1,
+            )
+            file_findings.append(
+                Finding(
+                    severity="Medium",
+                    category="AI Integration",
+                    rule_id="ai-missing-token-cap",
+                    file=rel,
+                    line=first_ai,
+                    message="AI model call has no visible output token cap (`maxOutputTokens`/`max_tokens`); add cost guardrails",
+                    snippet=lines[first_ai - 1].strip()[:120],
                 )
+            )
 
-        # Heuristic: LLM generation call without explicit max token cap
-        if ext in CODE_EXTENSIONS and re.search(
-            r"(?:generateContent|chat\.completions\.create|messages\.create|generateText|streamText)\s*\(",
-            content,
-        ):
-            if not re.search(r"(?:maxOutputTokens|max_tokens|maxTokens)", content):
-                first_ai = next(
-                    (
-                        idx
-                        for idx, ln in enumerate(lines, 1)
-                        if re.search(
-                            r"(?:generateContent|chat\.completions\.create|messages\.create|generateText|streamText)\s*\(",
-                            ln,
-                        )
-                    ),
-                    1,
-                )
-                findings.append(
-                    Finding(
-                        severity="Medium",
-                        category="AI Integration",
-                        rule_id="ai-missing-token-cap",
-                        file=rel,
-                        line=first_ai,
-                        message="AI model call has no visible output token cap (`maxOutputTokens`/`max_tokens`); add cost guardrails",
-                        snippet=lines[first_ai - 1].strip()[:120],
-                    )
-                )
+    ast_flagged_lines: Set[int] = set()
+    if ext == ".py":
+        for ast_hit in analyze_python_ast(rel, content, lines):
+            if len(file_findings) < max_findings:
+                file_findings.append(ast_hit)
+                ast_flagged_lines.add(ast_hit.line)
+    elif ext in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}:
+        for ml_hit in analyze_js_ts_multiline(rel, content, lines):
+            if len(file_findings) < max_findings:
+                file_findings.append(ml_hit)
+                ast_flagged_lines.add(ml_hit.line)
 
-        # Deep Python AST & multi-line JS/TS structural checks
-        ast_flagged_lines: set[int] = set()
-        if ext == ".py":
-            for ast_hit in analyze_python_ast(rel, content, lines):
-                if len(findings) < max_findings:
-                    findings.append(ast_hit)
-                    ast_flagged_lines.add(ast_hit.line)
-        elif ext in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}:
-            for ml_hit in analyze_js_ts_multiline(rel, content, lines):
-                if len(findings) < max_findings:
-                    findings.append(ml_hit)
-                    ast_flagged_lines.add(ml_hit.line)
+    # Line-level pattern scan (literal hint + whole-file precheck + per-line hint check)
+    precheck_content = "\n".join(lines) if "\r" in content else content
+    precheck_lower: Optional[str] = None
+    applicable_rules: List[Tuple[PatternRule, Tuple[str, ...], bool, int]] = []
+    for rule, precheck, hints, ci in _LINE_RULE_PRECHECKS:
+        if rule.extensions and ext not in rule.extensions:
+            continue
+        if hints:
+            if ci:
+                if precheck_lower is None:
+                    precheck_lower = precheck_content.lower()
+                hay = precheck_lower
+            else:
+                hay = precheck_content
+            matched_hint = False
+            for h in hints:
+                if h in hay:
+                    matched_hint = True
+                    break
+            if not matched_hint:
+                continue
+        if rule.rule_id == "reflected-cors-origin":
+            if precheck_lower is None:
+                precheck_lower = precheck_content.lower()
+            if (
+                "access-control-allow-origin" not in precheck_lower
+                and "supports_credentials" not in precheck_lower
+                and "=>" not in precheck_content
+            ):
+                continue
+        pm = precheck.search(precheck_content)
+        if pm is not None:
+            first_ln = precheck_content.count("\n", 0, pm.start()) + 1
+            applicable_rules.append((rule, hints, ci, first_ln))
 
-        # Line-level pattern scan
-        for line_no, raw_line in enumerate(lines, start=1):
+    if applicable_rules and len(file_findings) < max_findings:
+        is_c_comment_ext = ext in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".swift"}
+        min_first_ln = min(item[3] for item in applicable_rules)
+        for line_no, raw_line in enumerate(lines[min_first_ln - 1:], start=min_first_ln):
             stripped = raw_line.strip()
             if not stripped:
                 continue
             is_comment_line = (
                 (ext == ".py" and stripped.startswith("#"))
-                or (
-                    ext in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".swift"}
-                    and (stripped.startswith("//") or stripped.startswith("*"))
-                )
+                or (is_c_comment_ext and (stripped.startswith("//") or stripped.startswith("*")))
             )
-            for rule in LINE_RULES:
-                if rule.extensions and ext not in rule.extensions:
+            line_lower: Optional[str] = None
+            for rule, hints, ci, first_ln in applicable_rules:
+                if line_no < first_ln:
                     continue
                 if is_comment_line and rule.rule_id not in {"todo-stub", "type-escape-hatch", "secret-literal"}:
                     continue
                 if line_no in ast_flagged_lines and rule.rule_id in {"command-eval-sink", "empty-catch"}:
                     continue
+                if hints:
+                    if ci:
+                        if line_lower is None:
+                            line_lower = raw_line.lower()
+                        lhay = line_lower
+                    else:
+                        lhay = raw_line
+                    line_has_hint = False
+                    for h in hints:
+                        if h in lhay:
+                            line_has_hint = True
+                            break
+                    if not line_has_hint:
+                        continue
                 if rule.pattern.search(raw_line):
-                    findings.append(
+                    file_findings.append(
                         Finding(
                             severity=rule.severity,
                             category=rule.category,
@@ -2228,38 +3414,220 @@ def scan_repository(
                             snippet=stripped[:120],
                         )
                     )
-                    if len(findings) >= max_findings:
+                    if len(file_findings) >= max_findings:
                         break
-            if len(findings) >= max_findings:
+            if len(file_findings) >= max_findings:
                 break
 
-        # Request-input tracking runs once over all files after this loop (it follows imports).
-        if ext in TAINT_JS_EXTS or ext == ".py":
-            taint_inputs.append((rel, content, lines, ext))
-        if len(findings) >= max_findings:
-            break
+    if ext in TAINT_JS_EXTS or ext == ".py" or path.name in {"tsconfig.json", "jsconfig.json", "package.json"}:
+        taint_input = (rel, content, lines, ext)
 
-    # Repository-wide request-input tracking (functions summarized across imports). A tracked
-    # hit replaces nothing: it is dropped where a line rule already reported the same line,
-    # and pattern-rule hits on lines the tracker proved clean are withdrawn.
+    return (rel, mtime_ns, size, file_findings, file_ignores, brand_hexes, taint_input)
+
+
+def baseline_fingerprint(item: Dict[str, object]) -> Tuple[str, str, str]:
+    snippet = str(item.get("snippet", "")).strip()
+    digest = hashlib.sha256(snippet.encode("utf-8")).hexdigest()[:16]
+    return (str(item.get("rule_id", "")), str(item.get("file", "")), digest)
+
+
+def load_baseline(path: Path) -> Set[Tuple[str, str, str]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entries = data.get("entries", []) if isinstance(data, dict) else []
+    fps: Set[Tuple[str, str, str]] = set()
+    for e in entries:
+        if isinstance(e, dict):
+            fps.add((str(e.get("rule_id", "")), str(e.get("file", "")), str(e.get("snippet_hash", ""))))
+    return fps
+
+
+def write_baseline(path: Path, findings: List[Dict[str, object]]) -> None:
+    entries = []
+    seen: Set[Tuple[str, str, str]] = set()
+    for item in findings:
+        fp = baseline_fingerprint(item)
+        if fp in seen:
+            continue
+        seen.add(fp)
+        entries.append({"rule_id": fp[0], "file": fp[1], "snippet_hash": fp[2]})
+    entries.sort(key=lambda e: (e["file"], e["rule_id"], e["snippet_hash"]))
+    payload = {"version": 1, "entries": entries}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def apply_baseline_filter(report: Dict[str, object], baseline_fps: Set[Tuple[str, str, str]]) -> int:
+    findings = list(report["findings"])
+    kept = []
+    suppressed = 0
+    for item in findings:
+        if baseline_fingerprint(item) in baseline_fps:
+            suppressed += 1
+        else:
+            kept.append(item)
+    report["findings"] = kept
+    counts = Counter(str(item["severity"]) for item in kept)
+    summary = report["summary"]
+    summary["total_findings"] = len(kept)
+    summary["by_severity"] = {
+        "Critical": counts.get("Critical", 0),
+        "High": counts.get("High", 0),
+        "Medium": counts.get("Medium", 0),
+        "Low": counts.get("Low", 0),
+    }
+    summary["baseline_suppressed"] = suppressed
+    return suppressed
+
+
+def scan_repository(
+    root: Path,
+    max_findings: int = 250,
+    ignore_patterns: Optional[List[str]] = None,
+    jobs: int = 1,
+    cache: Optional[_WatchCache] = None,
+) -> Dict[str, object]:
+    patterns = ignore_patterns or []
+    metadata = detect_project_metadata(root)
+    findings: List[Finding] = []
+    ext_counts: Counter[str] = Counter()
+    brand_hex_counts: Counter[str] = Counter()
+    visited_paths: List[str] = []
+    taint_inputs: List[Tuple[str, str, List[str], str]] = []
+    inline_ignores: Dict[str, Dict[int, Dict[str, str]]] = {}
+    total_files = 0
+
+    ordered_rels: List[str] = []
+    active_rels: Set[str] = set()
+    changed_rels: Set[str] = set()
+    file_sigs: Dict[str, Tuple[int, int]] = {}
+    cached_results: Dict[
+        str,
+        Tuple[
+            List[Finding],
+            Dict[int, Dict[str, str]],
+            List[str],
+            Optional[Tuple[str, str, List[str], str]],
+        ],
+    ] = {}
+    uncached_tasks: List[Tuple[str, str, str, int, int, int]] = []
+
+    for path in iter_repo_files(root, patterns):
+        rel = path.relative_to(root).as_posix()
+        ext = path.suffix.lower()
+        total_files += 1
+        visited_paths.append(rel)
+        if ext:
+            ext_counts[ext] += 1
+
+        if path.name in _SKIPPED_BASENAMES:
+            continue
+
+        try:
+            st = path.stat()
+            mtime_ns, size = st.st_mtime_ns, st.st_size
+        except OSError:
+            continue
+
+        ordered_rels.append(rel)
+        active_rels.add(rel)
+        file_sigs[_posix_norm(rel)] = (mtime_ns, size)
+
+        if cache is not None and rel in cache.file_entries:
+            entry = cache.file_entries[rel]
+            if entry[0] == mtime_ns and entry[1] == size:
+                cached_results[rel] = (entry[2], entry[3], entry[4], entry[5])
+                cache.static_cache_hits += 1
+                continue
+
+        changed_rels.add(rel)
+        uncached_tasks.append((str(path), rel, ext, mtime_ns, size, max_findings))
+
+    if cache is not None:
+        removed_rels = set(cache.file_entries) - active_rels
+        for rem in removed_rels:
+            del cache.file_entries[rem]
+        changed_rels |= removed_rels
+
+    if uncached_tasks:
+        worker_count = max(1, jobs)
+        if worker_count > 1 and len(uncached_tasks) >= 16:
+            chunk = max(1, len(uncached_tasks) // (worker_count * 4))
+            with concurrent.futures.ProcessPoolExecutor(max_workers=worker_count) as pool:
+                worker_outputs = list(pool.map(_scan_single_file_worker, uncached_tasks, chunksize=chunk))
+        else:
+            worker_outputs = [_scan_single_file_worker(t) for t in uncached_tasks]
+
+        for rel, mtime_ns, size, f_hits, f_ig, f_hexes, f_taint in worker_outputs:
+            cached_results[rel] = (f_hits, f_ig, f_hexes, f_taint)
+            if cache is not None:
+                cache.file_entries[rel] = (mtime_ns, size, f_hits, f_ig, f_hexes, f_taint)
+
+    for rel in ordered_rels:
+        res = cached_results.get(rel)
+        if res is None:
+            continue
+        f_hits, f_ig, f_hexes, f_taint = res
+        if f_ig:
+            inline_ignores[rel] = f_ig
+        for hx in f_hexes:
+            brand_hex_counts[hx] += 1
+        if f_hits:
+            findings.extend(f_hits)
+        if f_taint is not None:
+            taint_inputs.append(f_taint)
+
     if taint_inputs:
-        taint_hits, cleared_by_file = analyze_repository_taint(taint_inputs)
+        taint_hits, cleared_by_file = analyze_repository_taint(
+            taint_inputs,
+            cache=cache,
+            file_sigs=file_sigs,
+            changed_files=changed_rels if cache is not None else None,
+        )
         if cleared_by_file:
-            findings[:] = [f for f in findings if (f.line, f.rule_id) not in cleared_by_file.get(f.file, set())]
+            findings[:] = [
+                f for f in findings
+                if (f.line, f.rule_id) not in cleared_by_file.get(f.file, set())
+                and not (f.rule_id == "dangerous-html" and (f.line, "xss-user-input") in cleared_by_file.get(f.file, set()))
+            ]
         already = {(f.file, f.line, f.rule_id) for f in findings}
         shell_lines = {
             (f.file, f.line) for f in findings if f.rule_id in {"command-eval-sink", "ast-py-subprocess-shell"}
         }
         for taint_hit in taint_hits:
-            if len(findings) >= max_findings:
-                break
             if (taint_hit.file, taint_hit.line, taint_hit.rule_id) in already:
                 continue
             if taint_hit.rule_id == "shell-command-interpolation" and (taint_hit.file, taint_hit.line) in shell_lines:
                 continue
             findings.append(taint_hit)
 
-    findings.sort(key=lambda f: (SEVERITY_RANK.get(f.severity, 9), f.file, f.line))
+    suppressions: List[Dict[str, object]] = []
+    if inline_ignores:
+        kept_findings: List[Finding] = []
+        for f in findings:
+            file_ig = inline_ignores.get(f.file)
+            reason = None
+            if file_ig:
+                same_line = file_ig.get(f.line, {})
+                prev_line = file_ig.get(f.line - 1, {})
+                reason = same_line.get(f.rule_id) or prev_line.get(f.rule_id)
+            if reason:
+                suppressions.append(
+                    {
+                        "file": f.file,
+                        "line": f.line,
+                        "rule_id": f.rule_id,
+                        "severity": f.severity,
+                        "reason": reason,
+                    }
+                )
+            else:
+                kept_findings.append(f)
+        findings = kept_findings
+
+    findings.sort(key=lambda f: (SEVERITY_RANK.get(f.severity, 9), f.file, f.line, f.rule_id))
+    truncated = len(findings) > max_findings
+    if len(findings) > max_findings:
+        findings = findings[:max_findings]
 
     metadata["domain_profile"] = detect_domain_profile(root, visited_paths)
     metadata["detected_brand_colors"] = [color for color, _ in brand_hex_counts.most_common(6)]
@@ -2272,22 +3640,101 @@ def scan_repository(
             "files_scanned": total_files,
             "top_extensions": ext_counts.most_common(8),
             "total_findings": len(findings),
+            "suppressed_count": len(suppressions),
             "by_severity": {
                 "Critical": counts.get("Critical", 0),
                 "High": counts.get("High", 0),
                 "Medium": counts.get("Medium", 0),
                 "Low": counts.get("Low", 0),
             },
-            "truncated": len(findings) >= max_findings,
+            "truncated": truncated,
         },
-        "findings": [asdict(f) for f in findings],
+        "findings": [serialize_finding(f) for f in findings],
+        "suppressions": suppressions,
     }
+
+
+def _sarif_level(severity: str) -> str:
+    if severity in ("Critical", "High"):
+        return "error"
+    if severity == "Medium":
+        return "warning"
+    return "note"
+
+
+def format_sarif(report: Dict[str, object]) -> str:
+    """Format scan findings as SARIF 2.1.0 with `codeFlows` for taint traces."""
+    findings = report.get("findings", [])
+    rules_map: Dict[str, Dict[str, object]] = {}
+    results: List[Dict[str, object]] = []
+
+    for item in findings:
+        rule_id = str(item["rule_id"])
+        sev = str(item["severity"])
+        level = _sarif_level(sev)
+        if rule_id not in rules_map:
+            rules_map[rule_id] = {
+                "id": rule_id,
+                "name": rule_id,
+                "shortDescription": {"text": f"{item['category']}: {rule_id}"},
+                "defaultConfiguration": {"level": level},
+                "properties": {"category": item["category"], "severity": sev},
+            }
+        entry: Dict[str, object] = {
+            "ruleId": rule_id,
+            "level": level,
+            "message": {"text": str(item["message"])},
+            "locations": [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": str(item["file"])},
+                        "region": {"startLine": max(1, int(item["line"]))},
+                    }
+                }
+            ],
+        }
+        trace = item.get("trace")
+        if isinstance(trace, list) and trace:
+            thread_locations = []
+            for step in trace:
+                thread_locations.append(
+                    {
+                        "location": {
+                            "physicalLocation": {
+                                "artifactLocation": {"uri": str(step["file"])},
+                                "region": {"startLine": max(1, int(step["line"]))},
+                            },
+                            "message": {"text": f"[{step['role']}] {step['label']}"},
+                        }
+                    }
+                )
+            entry["codeFlows"] = [{"threadFlows": [{"locations": thread_locations}]}]
+        results.append(entry)
+
+    sarif = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "slop-ui-ai-auditor",
+                        "informationUri": "https://github.com/rauell1/Slop-UI-AI-Auditor-Skill",
+                        "rules": list(rules_map.values()),
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+    return json.dumps(sarif, indent=2)
 
 
 def format_markdown(report: Dict[str, object]) -> str:
     meta = report["metadata"]
     summary = report["summary"]
     findings = report["findings"]
+    suppressions = report.get("suppressions", [])
     domain = meta.get("domain_profile", {})
     brand_colors = meta.get("detected_brand_colors", [])
 
@@ -2325,10 +3772,13 @@ def format_markdown(report: Dict[str, object]) -> str:
             "## 2. Lead Summary",
             f"- **Total Leads:** {summary['total_findings']} "
             f"(Critical: {sev['Critical']}, High: {sev['High']}, Medium: {sev['Medium']}, Low: {sev['Low']})",
-            "",
-            "## 3. Prioritized Leads",
         ]
     )
+    if summary.get("suppressed_count", 0):
+        lines.append(f"- **Inline Suppressions:** {summary['suppressed_count']}")
+    if summary.get("baseline_suppressed", 0):
+        lines.append(f"- **Baseline Suppressed:** {summary['baseline_suppressed']}")
+    lines.extend(["", "## 3. Prioritized Leads"])
 
     if not findings:
         lines.append("No deterministic leads matched. Proceed with manual architectural, security, UI/UX & SEO audit.")
@@ -2341,6 +3791,11 @@ def format_markdown(report: Dict[str, object]) -> str:
             lines.append(
                 f"| **{item['severity']}** | {item['category']} | {loc} | `{item['rule_id']}` | {detail} |"
             )
+
+    if suppressions:
+        lines.extend(["", "## 4. Inline Suppressions", ""])
+        for sup in suppressions:
+            lines.append(f"- `{sup['file']}:{sup['line']}` (`{sup['rule_id']}`): {sup['reason']}")
 
     if summary["truncated"]:
         lines.append("")
@@ -2370,7 +3825,7 @@ def snapshot_mtimes(root: Path, ignore_patterns: List[str]) -> Dict[str, int]:
     return snapshot
 
 
-def finding_key(item: Dict[str, object]) -> tuple[str, str, int]:
+def finding_key(item: Dict[str, object]) -> Tuple[str, str, int]:
     return (str(item.get("file", "")), str(item.get("rule_id", "")), int(item.get("line", 0)))
 
 
@@ -2381,15 +3836,24 @@ def run_watch_loop(
     max_findings: int,
     ignore_patterns: List[str],
     interval: float,
+    jobs: int = 1,
+    baseline_fps: Optional[Set[Tuple[str, str, str]]] = None,
 ) -> int:
     poll_interval = max(0.5, interval)
+    watch_cache = _WatchCache()
     prev_snapshot = snapshot_mtimes(root, ignore_patterns)
-    prev_report = scan_repository(root, max_findings=max_findings, ignore_patterns=ignore_patterns)
+    prev_report = scan_repository(
+        root, max_findings=max_findings, ignore_patterns=ignore_patterns, jobs=jobs, cache=watch_cache
+    )
+    if baseline_fps:
+        apply_baseline_filter(prev_report, baseline_fps)
     prev_keys = {finding_key(item) for item in prev_report["findings"]}
 
     now_label = time.strftime("%H:%M:%S")
     if output_format == "json":
         print(json.dumps({"event": "initial", "timestamp": now_label, "report": prev_report}), flush=True)
+    elif output_format == "sarif":
+        print(format_sarif(prev_report), flush=True)
     else:
         print(f"[{now_label}] Watching {root} (interval {poll_interval:.1f}s). Press Ctrl+C to stop.\n", flush=True)
         print(format_markdown(prev_report), flush=True)
@@ -2409,7 +3873,11 @@ def run_watch_loop(
             removed = sorted(path for path in prev_snapshot if path not in current_snapshot)
             prev_snapshot = current_snapshot
 
-            report = scan_repository(root, max_findings=max_findings, ignore_patterns=ignore_patterns)
+            report = scan_repository(
+                root, max_findings=max_findings, ignore_patterns=ignore_patterns, jobs=jobs, cache=watch_cache
+            )
+            if baseline_fps:
+                apply_baseline_filter(report, baseline_fps)
             current_keys = {finding_key(item) for item in report["findings"]}
             added_count = len(current_keys - prev_keys)
             resolved_count = len(prev_keys - current_keys)
@@ -2431,6 +3899,8 @@ def run_watch_loop(
                     ),
                     flush=True,
                 )
+            elif output_format == "sarif":
+                print(format_sarif(report), flush=True)
             else:
                 touched = changed + [f"{p} (deleted)" for p in removed]
                 preview = ", ".join(touched[:5])
@@ -2455,7 +3925,7 @@ def run_watch_loop(
                 else:
                     print("  Clean: 0 deterministic leads.", flush=True)
     except KeyboardInterrupt:
-        if output_format != "json":
+        if output_format not in ("json", "sarif"):
             print("\nStopped watch mode.", flush=True)
         return 0
 
@@ -2467,9 +3937,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("repo_root", nargs="?", default=".", help="Path to target repository root")
     parser.add_argument(
         "--format",
-        choices=("markdown", "json"),
+        choices=("markdown", "json", "sarif"),
         default="markdown",
         help="Output format (default: markdown)",
+    )
+    parser.add_argument(
+        "--output",
+        default="",
+        help="Optional file path to write the rendered report instead of stdout",
     )
     parser.add_argument(
         "--fail-on",
@@ -2482,6 +3957,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="append",
         default=[],
         help="Glob path pattern to exclude (repeatable; combined with .slopignore)",
+    )
+    parser.add_argument(
+        "--baseline",
+        default="",
+        help="Path to a baseline JSON file created by --write-baseline to suppress known leads",
+    )
+    parser.add_argument(
+        "--write-baseline",
+        default="",
+        help="Write current findings to a baseline JSON file keyed by (rule_id, file, snippet hash)",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        help="Number of worker processes for per-file scanning (default: 1; taint pass stays single-process)",
     )
     parser.add_argument(
         "--max-findings",
@@ -2509,6 +4000,14 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     ignore_patterns = load_ignore_patterns(root, args.exclude)
     max_findings = max(1, args.max_findings)
+    jobs = max(1, args.jobs)
+    baseline_fps: Optional[Set[Tuple[str, str, str]]] = None
+    if args.baseline:
+        bp = Path(args.baseline)
+        if not bp.exists():
+            print(f"Error: baseline file does not exist: {bp}", file=sys.stderr)
+            return 2
+        baseline_fps = load_baseline(bp)
 
     if args.watch:
         return run_watch_loop(
@@ -2517,13 +4016,29 @@ def main(argv: Optional[List[str]] = None) -> int:
             max_findings=max_findings,
             ignore_patterns=ignore_patterns,
             interval=args.interval,
+            jobs=jobs,
+            baseline_fps=baseline_fps,
         )
 
-    report = scan_repository(root, max_findings=max_findings, ignore_patterns=ignore_patterns)
+    report = scan_repository(root, max_findings=max_findings, ignore_patterns=ignore_patterns, jobs=jobs)
+    if args.write_baseline:
+        write_baseline(Path(args.write_baseline), report["findings"])
+    if baseline_fps is not None:
+        apply_baseline_filter(report, baseline_fps)
+
     if args.format == "json":
-        print(json.dumps(report, indent=2))
+        rendered = json.dumps(report, indent=2)
+    elif args.format == "sarif":
+        rendered = format_sarif(report)
     else:
-        print(format_markdown(report))
+        rendered = format_markdown(report)
+
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered + "\n", encoding="utf-8")
+    else:
+        print(rendered)
 
     if exceeds_fail_threshold(report["summary"]["by_severity"], args.fail_on):
         return 1

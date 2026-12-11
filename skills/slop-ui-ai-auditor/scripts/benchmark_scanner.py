@@ -715,6 +715,563 @@ FIXTURES: List[FixtureCase] = [
             ('app/util.py', 'import requests\n\n\ndef ping(url):\n    return requests.get("https://status.example.com", timeout=3).ok\n\n\ndef label(name):\n    return "https://fixed.example.com"\n'),
         ),
     ),
+    # --- Task 3: 6 New Taint Sinks (JS + Python, Catch + Safe Twins) ---
+    FixtureCase(
+        case_id='taint-sql-js',
+        category='Taint Sinks',
+        kind='must_catch',
+        filename='server/sql_route.ts',
+        expected_rule='sql-injection-user-input',
+        content="app.get('/users', async (req, res) => {\n  const id = req.query.id;\n  const queryText = id;\n  return db.query(queryText);\n});\n",
+        description='Tainted request query flows through a variable into db.query()',
+    ),
+    FixtureCase(
+        case_id='safe-taint-sql-js',
+        category='Taint Sinks',
+        kind='must_ignore',
+        filename='server/sql_safe.ts',
+        expected_rule=None,
+        content="app.get('/users', async (req, res) => {\n  const id = req.query.id;\n  await db.query('SELECT * FROM users WHERE id = $1', [id]);\n  return prisma.$queryRawUnsafe(Prisma.sql`id = ${id}`);\n});\n",
+        description='Parameterized SQL query and Prisma.sql tagged template must be ignored',
+    ),
+    FixtureCase(
+        case_id='taint-sql-py',
+        category='Taint Sinks',
+        kind='must_catch',
+        filename='app/sql_view.py',
+        expected_rule='sql-injection-user-input',
+        content='def run_report(cursor, request):\n    query_text = request.args["query"]\n    return cursor.execute(query_text)\n',
+        description='Tainted Python request arg reaches cursor.execute()',
+    ),
+    FixtureCase(
+        case_id='safe-taint-sql-py',
+        category='Taint Sinks',
+        kind='must_ignore',
+        filename='app/sql_safe.py',
+        expected_rule=None,
+        content='def load_user(cursor, request):\n    uid = request.args["id"]\n    return cursor.execute("SELECT * FROM users WHERE id = %s", (uid,))\n',
+        description='Parameterized Python cursor.execute() must be ignored',
+    ),
+    FixtureCase(
+        case_id='taint-xss-js',
+        category='Taint Sinks',
+        kind='must_catch',
+        filename='server/xss_route.ts',
+        expected_rule='xss-user-input',
+        content="app.get('/greet', (req, res) => {\n  const name = req.query.name;\n  res.send('<h1>Hello ' + name + '</h1>');\n});\n",
+        description='Tainted request input built into HTML response via res.send()',
+    ),
+    FixtureCase(
+        case_id='safe-taint-xss-js',
+        category='Taint Sinks',
+        kind='must_ignore',
+        filename='server/xss_safe.ts',
+        expected_rule=None,
+        content="app.get('/greet', (req, res) => {\n  const name = req.query.name;\n  res.json({ name });\n  res.send('<h1>' + escapeHtml(name) + '</h1>');\n  panel.innerHTML = DOMPurify.sanitize(req.query.bio);\n});\n",
+        description='JSON response, escapeHtml, and DOMPurify.sanitize must be ignored',
+    ),
+    FixtureCase(
+        case_id='taint-xss-py',
+        category='Taint Sinks',
+        kind='must_catch',
+        filename='app/xss_view.py',
+        expected_rule='xss-user-input',
+        content='def greet(request):\n    bio = request.GET["bio"]\n    return HttpResponse("<p>" + bio + "</p>")\n',
+        description='Tainted Django request input built into HttpResponse HTML',
+    ),
+    FixtureCase(
+        case_id='safe-taint-xss-py',
+        category='Taint Sinks',
+        kind='must_ignore',
+        filename='app/xss_safe.py',
+        expected_rule=None,
+        content='import html\nimport bleach\n\n\ndef greet(request):\n    bio = request.GET["bio"]\n    safe_bio = html.escape(bio)\n    cleaned = bleach.clean(bio)\n    return HttpResponse("<p>" + safe_bio + cleaned + "</p>")\n',
+        description='html.escape and bleach.clean sanitized HTML responses must be ignored',
+    ),
+    FixtureCase(
+        case_id='taint-ssti-js',
+        category='Taint Sinks',
+        kind='must_catch',
+        filename='server/ssti_route.ts',
+        expected_rule='template-injection-user-input',
+        content="app.post('/preview', (req, res) => {\n  const tpl = req.body.template;\n  return res.json({ out: ejs.render(tpl, { user: 'guest' }) });\n});\n",
+        description='Tainted request body passed as template source to ejs.render()',
+    ),
+    FixtureCase(
+        case_id='safe-taint-ssti-js',
+        category='Taint Sinks',
+        kind='must_ignore',
+        filename='server/ssti_safe.ts',
+        expected_rule=None,
+        content="app.post('/preview', (req, res) => {\n  const name = req.body.name;\n  return res.json({ out: ejs.render('<h1><%= name %></h1>', { name }) });\n});\n",
+        description='Static template string with tainted context variable must be ignored',
+    ),
+    FixtureCase(
+        case_id='taint-ssti-py',
+        category='Taint Sinks',
+        kind='must_catch',
+        filename='app/ssti_view.py',
+        expected_rule='template-injection-user-input',
+        content='def preview(request):\n    tpl = request.args["tpl"]\n    return render_template_string(tpl)\n',
+        description='Tainted Flask arg passed as template source to render_template_string()',
+    ),
+    FixtureCase(
+        case_id='safe-taint-ssti-py',
+        category='Taint Sinks',
+        kind='must_ignore',
+        filename='app/ssti_safe.py',
+        expected_rule=None,
+        content='def preview(request):\n    name = request.args["name"]\n    return render_template_string("Hello {{ name }}", name=name)\n',
+        description='Static Jinja template with tainted context kwarg must be ignored',
+    ),
+    FixtureCase(
+        case_id='taint-eval-js',
+        category='Taint Sinks',
+        kind='must_catch',
+        filename='server/eval_route.ts',
+        expected_rule='code-eval-user-input',
+        content="app.post('/calc', (req, res) => {\n  const expr = req.body.expr;\n  return res.json({ value: vm.runInNewContext(expr) });\n});\n",
+        description='Tainted request body passed to vm.runInNewContext()',
+    ),
+    FixtureCase(
+        case_id='safe-taint-eval-js',
+        category='Taint Sinks',
+        kind='must_ignore',
+        filename='server/eval_safe.ts',
+        expected_rule=None,
+        content="app.post('/delay', (req, res) => {\n  const msg = req.body.msg;\n  setTimeout(() => console.info(msg), 50);\n  res.json({ ok: true });\n});\n",
+        description='setTimeout with a function callback must be ignored',
+    ),
+    FixtureCase(
+        case_id='taint-eval-py',
+        category='Taint Sinks',
+        kind='must_catch',
+        filename='app/eval_view.py',
+        expected_rule='code-eval-user-input',
+        content='def run_expr(request):\n    src = request.args["expr"]\n    return compile(src, "<expr>", "eval")\n',
+        description='Tainted Python request arg passed to compile()',
+    ),
+    FixtureCase(
+        case_id='safe-taint-eval-py',
+        category='Taint Sinks',
+        kind='must_ignore',
+        filename='app/eval_safe.py',
+        expected_rule=None,
+        content='import ast\n\n\ndef parse_expr(request):\n    src = request.args["expr"]\n    return ast.literal_eval(src)\n',
+        description='ast.literal_eval on request input must be ignored',
+    ),
+    FixtureCase(
+        case_id='taint-nosql-js',
+        category='Taint Sinks',
+        kind='must_catch',
+        filename='server/nosql_route.ts',
+        expected_rule='nosql-injection-user-input',
+        content="app.post('/lookup', async (req, res) => {\n  const filter = req.body.filter;\n  const doc = await users.findOne(filter);\n  res.json(doc);\n});\n",
+        description='Raw request body object passed as MongoDB findOne() filter',
+    ),
+    FixtureCase(
+        case_id='safe-taint-nosql-js',
+        category='Taint Sinks',
+        kind='must_ignore',
+        filename='server/nosql_safe.ts',
+        expected_rule=None,
+        content="app.post('/lookup', async (req, res) => {\n  const doc = await users.findOne({ id: String(req.body.id) });\n  const item = list.find((entry) => entry.id === req.query.id);\n  res.json({ doc, item });\n});\n",
+        description='String-coerced NoSQL filter and Array.prototype.find callback must be ignored',
+    ),
+    FixtureCase(
+        case_id='taint-nosql-py',
+        category='Taint Sinks',
+        kind='must_catch',
+        filename='app/nosql_view.py',
+        expected_rule='nosql-injection-user-input',
+        content='def find_account(collection, request):\n    payload = request.get_json()\n    return collection.find_one(payload)\n',
+        description='Raw Flask JSON dict passed to PyMongo find_one()',
+    ),
+    FixtureCase(
+        case_id='safe-taint-nosql-py',
+        category='Taint Sinks',
+        kind='must_ignore',
+        filename='app/nosql_safe.py',
+        expected_rule=None,
+        content='def find_account(collection, request):\n    uid = str(request.args["id"])\n    return collection.find_one({"id": uid})\n',
+        description='Coerced str() field in PyMongo filter must be ignored',
+    ),
+    FixtureCase(
+        case_id='taint-header-js',
+        category='Taint Sinks',
+        kind='must_catch',
+        filename='server/header_route.ts',
+        expected_rule='header-injection-user-input',
+        content="app.get('/trace', (req, res) => {\n  const traceId = req.query.trace;\n  res.setHeader('X-Trace-Id', traceId);\n  res.json({ ok: true });\n});\n",
+        description='Tainted request query passed to res.setHeader()',
+    ),
+    FixtureCase(
+        case_id='safe-taint-header-js',
+        category='Taint Sinks',
+        kind='must_ignore',
+        filename='server/header_safe.ts',
+        expected_rule=None,
+        content="app.get('/trace', (req, res) => {\n  const traceId = req.query.trace;\n  if (!/^[a-z0-9-]+$/.test(traceId)) return;\n  res.setHeader('X-Trace-Id', traceId);\n  res.json({ ok: true });\n});\n",
+        description='Regex-guarded value before res.setHeader() must be ignored',
+    ),
+    FixtureCase(
+        case_id='taint-header-py',
+        category='Taint Sinks',
+        kind='must_catch',
+        filename='app/header_view.py',
+        expected_rule='header-injection-user-input',
+        content='def set_trace(response, request):\n    trace_id = request.args["trace"]\n    response.headers["X-Trace-Id"] = trace_id\n    return response\n',
+        description='Tainted Flask arg assigned to response.headers[]',
+    ),
+    FixtureCase(
+        case_id='safe-taint-header-py',
+        category='Taint Sinks',
+        kind='must_ignore',
+        filename='app/header_safe.py',
+        expected_rule=None,
+        content='import re\n\n\ndef set_trace(response, request):\n    trace_id = request.args["trace"]\n    if not re.fullmatch(r"[a-z0-9-]+", trace_id):\n        return response\n    response.headers["X-Trace-Id"] = trace_id\n    return response\n',
+        description='Python regex-guarded header value must be ignored',
+    ),
+    # --- Task 4: Framework Taint Sources (7 Frameworks, Catch + Safe Twins) ---
+    FixtureCase(
+        case_id='source-nextjs-route',
+        category='Framework Sources',
+        kind='must_catch',
+        filename='app/api/proxy/route.ts',
+        expected_rule='ssrf-user-controlled-url',
+        content="export async function GET(request: Request) {\n  const target = request.nextUrl.searchParams.get('url');\n  return fetch(target, { signal: AbortSignal.timeout(5000) });\n}\n",
+        description='Next.js App Router GET handler reading request.nextUrl.searchParams',
+    ),
+    FixtureCase(
+        case_id='safe-source-nextjs-route',
+        category='Framework Sources',
+        kind='must_ignore',
+        filename='app/api/health/route.ts',
+        expected_rule=None,
+        content="export async function GET() {\n  return fetch('https://status.example.com', { signal: AbortSignal.timeout(5000) });\n}\n",
+        description='Next.js App Router GET handler fetching a static URL must be ignored',
+    ),
+    FixtureCase(
+        case_id='source-nextjs-page',
+        category='Framework Sources',
+        kind='must_catch',
+        filename='app/portal/page.tsx',
+        expected_rule='ssrf-user-controlled-url',
+        content="export default async function PortalPage({ searchParams }: { searchParams: { api: string } }) {\n  const res = await fetch(searchParams.api, { signal: AbortSignal.timeout(5000) });\n  return <main>{res.status}</main>;\n}\n",
+        description='Next.js Server Component page using searchParams in fetch()',
+    ),
+    FixtureCase(
+        case_id='safe-source-nextjs-page',
+        category='Framework Sources',
+        kind='must_ignore',
+        filename='app/portal/card.tsx',
+        expected_rule=None,
+        content="export default function StatusCard({ title }: { title: string }) {\n  return <section><h1>{title}</h1></section>;\n}\n",
+        description='Plain React component props without params/searchParams must be ignored',
+    ),
+    FixtureCase(
+        case_id='source-express-extras',
+        category='Framework Sources',
+        kind='must_catch',
+        filename='server/express_extra.ts',
+        expected_rule='header-injection-user-input',
+        content="app.get('/meta', (req, res) => {\n  const clientId = req.get('X-Client');\n  res.setHeader('X-Echo-Client', clientId);\n});\n",
+        description='Express req.get() header value echoed into res.setHeader()',
+    ),
+    FixtureCase(
+        case_id='safe-source-express-extras',
+        category='Framework Sources',
+        kind='must_ignore',
+        filename='server/express_safe.ts',
+        expected_rule=None,
+        content="app.get('/meta', (req, res) => {\n  const clientId = validateClientId(req.get('X-Client'));\n  res.setHeader('X-Echo-Client', clientId);\n});\n",
+        description='Validated Express req.get() value must be ignored',
+    ),
+    FixtureCase(
+        case_id='source-koa-context',
+        category='Framework Sources',
+        kind='must_catch',
+        filename='server/koa_handler.ts',
+        expected_rule='ssrf-user-controlled-url',
+        content="router.post('/webhook', async (ctx) => {\n  const target = ctx.request.body.endpoint;\n  ctx.body = await fetch(target, { signal: AbortSignal.timeout(5000) });\n});\n",
+        description='Koa ctx.request.body value flowing to fetch()',
+    ),
+    FixtureCase(
+        case_id='safe-source-koa-context',
+        category='Framework Sources',
+        kind='must_ignore',
+        filename='server/koa_safe.ts',
+        expected_rule=None,
+        content="router.get('/item/:id', async (ctx) => {\n  ctx.redirect('/items/' + encodeURIComponent(ctx.params.id));\n});\n",
+        description='Koa same-site relative redirect must be ignored',
+    ),
+    FixtureCase(
+        case_id='source-nestjs-decorators',
+        category='Framework Sources',
+        kind='must_catch',
+        filename='server/reports.controller.ts',
+        expected_rule='path-traversal-user-input',
+        content="class ReportsController {\n  async getReport(@Query('file') file: string) {\n    return fs.readFile(file);\n  }\n}\n",
+        description='NestJS @Query parameter flowing into fs.readFile()',
+    ),
+    FixtureCase(
+        case_id='safe-source-nestjs-decorators',
+        category='Framework Sources',
+        kind='must_ignore',
+        filename='server/reports_safe.controller.ts',
+        expected_rule=None,
+        content="class ReportsController {\n  async getReport(@Query('file') file: string) {\n    return fs.readFile(path.basename(file));\n  }\n}\n",
+        description='NestJS @Query parameter wrapped in path.basename() must be ignored',
+    ),
+    FixtureCase(
+        case_id='source-fastapi-params',
+        category='Framework Sources',
+        kind='must_catch',
+        filename='app/fastapi_routes.py',
+        expected_rule='ssrf-user-controlled-url',
+        content='import requests\n\n\n@router.get("/proxy")\nasync def proxy(target: str, db: Session = Depends(get_db)):\n    return requests.get(target, timeout=5).text\n',
+        description='FastAPI route query parameter reaches requests.get()',
+    ),
+    FixtureCase(
+        case_id='safe-source-fastapi-params',
+        category='Framework Sources',
+        kind='must_ignore',
+        filename='app/fastapi_safe.py',
+        expected_rule=None,
+        content='import requests\n\n\n@router.get("/health")\nasync def health(db: Session = Depends(get_db)):\n    return requests.get("https://status.example.com", timeout=5).text\n',
+        description='FastAPI Depends() parameter and static URL must be ignored',
+    ),
+    FixtureCase(
+        case_id='source-django-lambda',
+        category='Framework Sources',
+        kind='must_catch',
+        filename='app/lambda_handler.py',
+        expected_rule='path-traversal-user-input',
+        content='def handler(event, context):\n    doc_path = event["queryStringParameters"]["file"]\n    with open(doc_path) as fh:\n        return fh.read()\n',
+        description='Python AWS Lambda event dictionary subscript reaches open()',
+    ),
+    FixtureCase(
+        case_id='safe-source-django-lambda',
+        category='Framework Sources',
+        kind='must_ignore',
+        filename='app/django_safe.py',
+        expected_rule=None,
+        content='import os\nfrom django.http import HttpResponse\n\n\ndef profile(request, slug):\n    safe_name = os.path.basename(slug)\n    with open(os.path.join("/srv/profiles", safe_name)) as fh:\n        return HttpResponse(fh.read())\n',
+        description='Django view URL kwarg sanitized with os.path.basename() must be ignored',
+    ),
+    # --- Task 5: Tracking Gaps (Inline Arrows, Classes, tsconfig, Workspaces, Callbacks & Locals) ---
+    FixtureCase(
+        case_id='gap-inline-arrow',
+        category='Tracking Gaps',
+        kind='must_catch',
+        filename='server/inline_arrow.ts',
+        expected_rule='ssrf-user-controlled-url',
+        content="app.get('/p', (req, res) => { const u = req.query.u; fetch(u, { signal: AbortSignal.timeout(5000) }); });\n",
+        description='Single-line arrow handler assigning and using request input on one line',
+    ),
+    FixtureCase(
+        case_id='safe-gap-inline-arrow',
+        category='Tracking Gaps',
+        kind='must_ignore',
+        filename='server/inline_arrow_safe.ts',
+        expected_rule=None,
+        content="app.get('/p', (req, res) => { const u = encodeURIComponent(req.query.u); fetch('https://api.example.com/' + u, { signal: AbortSignal.timeout(5000) }); });\n",
+        description='Single-line arrow handler with encodeURIComponent must be ignored',
+    ),
+    FixtureCase(
+        case_id='gap-class-instance-js',
+        category='Tracking Gaps',
+        kind='must_catch',
+        filename='server/caller.ts',
+        expected_rule='ssrf-user-controlled-url',
+        expected_file='server/proxy_service.ts',
+        content="import { ProxyService } from './proxy_service';\n\napp.get('/fetch', (req, res) => {\n  const svc = new ProxyService();\n  return svc.load(req.query.url);\n});\n",
+        description='Cross-file JS class instance method call carrying tainted argument',
+        extra_files=(
+            ('server/proxy_service.ts', "export class ProxyService {\n  async load(url: string) {\n    return fetch(url, { signal: AbortSignal.timeout(5000) });\n  }\n}\n"),
+        ),
+    ),
+    FixtureCase(
+        case_id='safe-gap-class-instance-js',
+        category='Tracking Gaps',
+        kind='must_ignore',
+        filename='server/caller_safe.ts',
+        expected_rule=None,
+        content="import { ProxyService } from './proxy_service';\n\napp.get('/fetch', (req, res) => {\n  const svc = new ProxyService();\n  return svc.load('https://fixed.example.com');\n});\n",
+        description='Cross-file JS class instance method called with constant URL must be ignored',
+        extra_files=(
+            ('server/proxy_service.ts', "export class ProxyService {\n  async load(url: string) {\n    return fetch(url, { signal: AbortSignal.timeout(5000) });\n  }\n}\n"),
+        ),
+    ),
+    FixtureCase(
+        case_id='gap-class-di-field-js',
+        category='Tracking Gaps',
+        kind='must_catch',
+        filename='server/di_controller.ts',
+        expected_rule='path-traversal-user-input',
+        expected_file='server/file_store.ts',
+        content="import { FileStore } from './file_store';\n\nexport class DocsController {\n  constructor(private store: FileStore) {}\n  handle(req: any) {\n    return this.store.read(req.params.file);\n  }\n}\n",
+        description='Cross-file TypeScript constructor-injected field method call',
+        extra_files=(
+            ('server/file_store.ts', "export class FileStore {\n  read(name: string) {\n    return fs.readFileSync(path.join('/data', name));\n  }\n}\n"),
+        ),
+    ),
+    FixtureCase(
+        case_id='safe-gap-class-di-field-js',
+        category='Tracking Gaps',
+        kind='must_ignore',
+        filename='server/di_controller_safe.ts',
+        expected_rule=None,
+        content="import { FileStore } from './file_store';\n\nexport class DocsController {\n  constructor(private store: FileStore) {}\n  handle(req: any) {\n    return this.store.read(path.basename(req.params.file));\n  }\n}\n",
+        description='Constructor-injected field method call with path.basename() must be ignored',
+        extra_files=(
+            ('server/file_store.ts', "export class FileStore {\n  read(name: string) {\n    return fs.readFileSync(path.join('/data', name));\n  }\n}\n"),
+        ),
+    ),
+    FixtureCase(
+        case_id='gap-class-instance-py',
+        category='Tracking Gaps',
+        kind='must_catch',
+        filename='app/endpoint.py',
+        expected_rule='ssrf-user-controlled-url',
+        expected_file='app/client.py',
+        content='from flask import request\nfrom app.client import RemoteClient\n\n\ndef pull():\n    svc = RemoteClient()\n    return svc.fetch_url(request.args["u"])\n',
+        description='Cross-file Python class instance method carrying tainted argument',
+        extra_files=(
+            ('app/__init__.py', ''),
+            ('app/client.py', 'import requests\n\n\nclass RemoteClient:\n    def fetch_url(self, target):\n        return requests.get(target, timeout=5).text\n'),
+        ),
+    ),
+    FixtureCase(
+        case_id='safe-gap-class-instance-py',
+        category='Tracking Gaps',
+        kind='must_ignore',
+        filename='app/endpoint_safe.py',
+        expected_rule=None,
+        content='from flask import request\nfrom app.client import RemoteClient\n\n\ndef pull():\n    svc = RemoteClient()\n    return svc.fetch_url("https://status.example.com")\n',
+        description='Cross-file Python class instance method called with constant URL must be ignored',
+        extra_files=(
+            ('app/__init__.py', ''),
+            ('app/client.py', 'import requests\n\n\nclass RemoteClient:\n    def fetch_url(self, target):\n        return requests.get(target, timeout=5).text\n'),
+        ),
+    ),
+    FixtureCase(
+        case_id='gap-tsconfig-paths',
+        category='Tracking Gaps',
+        kind='must_catch',
+        filename='src/routes/go.ts',
+        expected_rule='open-redirect-user-input',
+        expected_file='src/nav/redirect.ts',
+        content="import { jump } from '@nav/redirect';\n\napp.get('/go', (req, res) => {\n  jump(res, req.query.next);\n});\n",
+        description='Import resolved via tsconfig.json compilerOptions.paths',
+        extra_files=(
+            ('tsconfig.json', '{\n  "compilerOptions": {\n    "baseUrl": ".",\n    "paths": { "@nav/*": ["src/nav/*"] }\n  }\n}\n'),
+            ('src/nav/redirect.ts', 'export function jump(res: any, dest: string) {\n  res.redirect(dest);\n}\n'),
+        ),
+    ),
+    FixtureCase(
+        case_id='safe-gap-tsconfig-paths',
+        category='Tracking Gaps',
+        kind='must_ignore',
+        filename='src/routes/go_safe.ts',
+        expected_rule=None,
+        content="import { jump } from '@nav/redirect';\n\napp.get('/go', (req, res) => {\n  jump(res, '/home');\n});\n",
+        description='tsconfig paths import called with static path must be ignored',
+        extra_files=(
+            ('tsconfig.json', '{\n  "compilerOptions": {\n    "baseUrl": ".",\n    "paths": { "@nav/*": ["src/nav/*"] }\n  }\n}\n'),
+            ('src/nav/redirect.ts', 'export function jump(res: any, dest: string) {\n  res.redirect(dest);\n}\n'),
+        ),
+    ),
+    FixtureCase(
+        case_id='gap-workspace-pkg',
+        category='Tracking Gaps',
+        kind='must_catch',
+        filename='apps/web/handler.ts',
+        expected_rule='ssrf-user-controlled-url',
+        expected_file='packages/http/src/index.ts',
+        content="import { pull } from '@acme/http';\n\napp.get('/pull', (req, res) => {\n  return pull(req.query.target);\n});\n",
+        description='Monorepo workspace package import resolved via root package.json workspaces',
+        extra_files=(
+            ('package.json', '{ "name": "mono", "workspaces": ["packages/*"] }\n'),
+            ('packages/http/package.json', '{ "name": "@acme/http", "exports": { ".": "./src/index.ts" } }\n'),
+            ('packages/http/src/index.ts', 'export function pull(url: string) {\n  return fetch(url, { signal: AbortSignal.timeout(5000) });\n}\n'),
+        ),
+    ),
+    FixtureCase(
+        case_id='safe-gap-workspace-pkg',
+        category='Tracking Gaps',
+        kind='must_ignore',
+        filename='apps/web/handler_safe.ts',
+        expected_rule=None,
+        content="import { pull } from '@acme/http';\n\napp.get('/pull', (req, res) => {\n  return pull('https://api.example.com/status');\n});\n",
+        description='Monorepo workspace import called with constant URL must be ignored',
+        extra_files=(
+            ('package.json', '{ "name": "mono", "workspaces": ["packages/*"] }\n'),
+            ('packages/http/package.json', '{ "name": "@acme/http", "exports": { ".": "./src/index.ts" } }\n'),
+            ('packages/http/src/index.ts', 'export function pull(url: string) {\n  return fetch(url, { signal: AbortSignal.timeout(5000) });\n}\n'),
+        ),
+    ),
+    FixtureCase(
+        case_id='gap-callback-and-locals',
+        category='Tracking Gaps',
+        kind='must_catch',
+        filename='server/handler.ts',
+        expected_rule='ssrf-user-controlled-url',
+        content="app.post('/batch', (req, res) => {\n  return Promise.all(res.locals.urls.map((u) => fetch(u, { signal: AbortSignal.timeout(5000) })));\n});\n",
+        description='Cross-file res.locals write read and mapped through array callback into fetch()',
+        extra_files=(
+            ('server/middleware.ts', "export function attachUrls(req: any, res: any, next: any) {\n  res.locals.urls = req.body.urls;\n  next();\n}\n"),
+        ),
+    ),
+    FixtureCase(
+        case_id='safe-gap-callback-and-locals',
+        category='Tracking Gaps',
+        kind='must_ignore',
+        filename='server/handler_safe.ts',
+        expected_rule=None,
+        content="app.post('/batch', (req, res) => {\n  return Promise.all(res.locals.urls.map((u) => fetch(u, { signal: AbortSignal.timeout(5000) })));\n});\n",
+        description='Clean constant array stored in res.locals must be ignored',
+        extra_files=(
+            ('server/middleware_safe.ts', "export function attachUrls(req: any, res: any, next: any) {\n  res.locals.urls = ['https://status.example.com'];\n  next();\n}\n"),
+        ),
+    ),
+    # --- Task 6: Inline slop-ignore Suppression ---
+    FixtureCase(
+        case_id='ignore-without-reason-js',
+        category='Inline Suppression',
+        kind='must_catch',
+        filename='server/ignore_noreason.ts',
+        expected_rule='open-redirect-user-input',
+        content="app.get('/go', (req, res) => {\n  const next = req.query.next;\n  // slop-ignore: open-redirect-user-input\n  res.redirect(next);\n});\n",
+        description='JS slop-ignore comment without a reason must NOT suppress findings',
+    ),
+    FixtureCase(
+        case_id='safe-ignore-with-reason-js',
+        category='Inline Suppression',
+        kind='must_ignore',
+        filename='server/ignore_reason.ts',
+        expected_rule=None,
+        content="app.get('/go', (req, res) => {\n  const next = req.query.next;\n  // slop-ignore: open-redirect-user-input verified by reverse proxy allowlist\n  res.redirect(next);\n});\n",
+        description='JS slop-ignore comment with an explicit reason suppresses the finding',
+    ),
+    FixtureCase(
+        case_id='ignore-without-reason-py',
+        category='Inline Suppression',
+        kind='must_catch',
+        filename='app/ignore_noreason.py',
+        expected_rule='open-redirect-user-input',
+        content='def go(request):\n    dest = request.args["next"]\n    # slop-ignore: open-redirect-user-input\n    return redirect(dest)\n',
+        description='Python slop-ignore comment without a reason must NOT suppress findings',
+    ),
+    FixtureCase(
+        case_id='safe-ignore-with-reason-py',
+        category='Inline Suppression',
+        kind='must_ignore',
+        filename='app/ignore_reason.py',
+        expected_rule=None,
+        content='def go(request):\n    dest = request.args["next"]\n    # slop-ignore: open-redirect-user-input verified by gateway allowlist\n    return redirect(dest)\n',
+        description='Python slop-ignore comment with an explicit reason suppresses the finding',
+    ),
 ]
 
 
@@ -859,7 +1416,69 @@ def run_throughput_benchmark(num_files: int) -> Dict[str, object]:
     }
 
 
-def format_markdown(accuracy: Dict[str, object], throughput: Dict[str, object]) -> str:
+def run_graph_throughput_benchmark(num_files: int = 3000, graph_depth: int = 50) -> Dict[str, object]:
+    """Benchmark a 3,000-file repository containing a 50-module cross-file taint chain."""
+    with tempfile.TemporaryDirectory(prefix="slop-bench-graph-") as tmpdir:
+        root = Path(tmpdir)
+        src_dir = root / "src"
+        graph_dir = src_dir / "chain"
+        graph_dir.mkdir(parents=True)
+
+        # Build a 50-module import graph carrying request input from mod_0 to mod_49 sink
+        (graph_dir / f"node_{graph_depth - 1}.ts").write_text(
+            f"export function step{graph_depth - 1}(target: string) {{\n"
+            f"  return fetch(target, {{ signal: AbortSignal.timeout(5000) }});\n"
+            f"}}\n",
+            encoding="utf-8",
+        )
+        for i in range(graph_depth - 2, 0, -1):
+            (graph_dir / f"node_{i}.ts").write_text(
+                f"import {{ step{i + 1} }} from './node_{i + 1}';\n"
+                f"export function step{i}(val: string) {{\n"
+                f"  return step{i + 1}(val);\n"
+                f"}}\n",
+                encoding="utf-8",
+            )
+        (graph_dir / "node_0.ts").write_text(
+            "import { step1 } from './node_1';\n"
+            "export function handleEntry(req: any) {\n"
+            "  return step1(req.query.target);\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        clean_count = max(0, num_files - graph_depth)
+        for i in range(clean_count):
+            (src_dir / f"mod_{i}.ts").write_text(
+                f"export function calc_{i}(n: number): number {{ return n * 2 + {i}; }}\n",
+                encoding="utf-8",
+            )
+
+        t0 = time.perf_counter()
+        report = scan_slop.scan_repository(root)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    files_scanned = int(report["summary"]["files_scanned"])
+    expected_sink = f"src/chain/node_{graph_depth - 1}.ts"
+    chain_detected = any(
+        f["rule_id"] == "ssrf-user-controlled-url" and f["file"] == expected_sink
+        for f in report["findings"]
+    )
+    return {
+        "files_scanned": files_scanned,
+        "graph_modules": graph_depth,
+        "elapsed_ms": round(elapsed_ms, 1),
+        "files_per_sec": round(files_scanned / (elapsed_ms / 1000.0), 1) if elapsed_ms > 0 else 0.0,
+        "chain_detected": chain_detected,
+        "total_findings": int(report["summary"]["total_findings"]),
+    }
+
+
+def format_markdown(
+    accuracy: Dict[str, object],
+    throughput: Dict[str, object],
+    graph_bench: Dict[str, object],
+) -> str:
     lines = [
         "# slop-ui-ai-auditor Benchmark Report",
         "",
@@ -876,7 +1495,12 @@ def format_markdown(accuracy: Dict[str, object], throughput: Dict[str, object]) 
         f"- **Throughput:** {throughput['files_per_sec']} files/sec ({throughput['kb_per_sec']} KB/sec)",
         f"- **Clean-Tree Noise (FP):** {throughput['false_positives_on_clean_tree']} findings",
         "",
-        "## 3. Fixture Details",
+        "## 3. Large Import Graph Benchmark",
+        f"- **Repo Size:** {graph_bench['files_scanned']} files ({graph_bench['graph_modules']}-module import chain)",
+        f"- **Scan Latency:** {graph_bench['elapsed_ms']} ms ({graph_bench['files_per_sec']} files/sec)",
+        f"- **50-Module Taint Chain Detected:** {'PASS' if graph_bench['chain_detected'] else 'FAIL'} ({graph_bench['total_findings']} findings)",
+        "",
+        "## 4. Fixture Details",
         "| Case | Kind | Expected | Matched | Result |",
         "| :--- | :--- | :--- | :--- | :--- |",
     ]
@@ -906,21 +1530,30 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=500,
         help="Number of synthetic files to generate for throughput benchmark (default: 500)",
     )
+    parser.add_argument(
+        "--graph-files",
+        type=int,
+        default=3000,
+        help="Number of files in the 50-module import graph throughput benchmark (default: 3000)",
+    )
     args = parser.parse_args(argv)
 
     accuracy = run_accuracy_suite()
     throughput = run_throughput_benchmark(max(20, args.scale_files))
-    payload = {"accuracy": accuracy, "throughput": throughput}
+    graph_bench = run_graph_throughput_benchmark(max(60, args.graph_files), 50)
+    payload = {"accuracy": accuracy, "throughput": throughput, "graph_benchmark": graph_bench}
 
     if args.format == "json":
         print(json.dumps(payload, indent=2))
     else:
-        print(format_markdown(accuracy, throughput))
+        print(format_markdown(accuracy, throughput, graph_bench))
 
     all_clean = (
         accuracy["passed_cases"] == accuracy["total_cases"]
         and accuracy["domain_brand_detection_passed"]
         and throughput["false_positives_on_clean_tree"] == 0
+        and graph_bench["chain_detected"]
+        and graph_bench["total_findings"] == 1
     )
     return 0 if all_clean else 1
 

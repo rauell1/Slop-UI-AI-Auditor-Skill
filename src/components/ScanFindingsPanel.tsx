@@ -1,4 +1,4 @@
-import { type ScanFinding, type Severity } from '../lib/slopScanner';
+import { type InlineSuppression, type ScanFinding, type Severity } from '../lib/slopScanner';
 
 export type ScannerViewMode = 'snippet' | 'folder' | 'github';
 export type SeverityFilter = 'All' | Severity;
@@ -9,8 +9,11 @@ interface ScanFindingsPanelProps {
   isGitHubLoading: boolean;
   activeFindings: ScanFinding[];
   filteredFindings: ScanFinding[];
+  suppressions?: InlineSuppression[];
   counts: Record<Severity, number>;
   severityFilter: SeverityFilter;
+  activeLocation?: { file: string; line: number } | null;
+  onSelectLocation?: (file: string, line: number) => void;
   onChangeSeverityFilter: (filter: SeverityFilter) => void;
   onLoadSampleSnippet: () => void;
   onTriggerFolderPicker: () => void;
@@ -30,14 +33,30 @@ function severityStyle(severity: Severity): string {
   }
 }
 
+function traceRoleStyle(role: 'source' | 'call' | 'return' | 'sink'): string {
+  switch (role) {
+    case 'source':
+      return 'text-sky-700 dark:text-sky-400';
+    case 'call':
+      return 'text-slate-700 dark:text-slate-300';
+    case 'return':
+      return 'text-violet-700 dark:text-violet-400';
+    case 'sink':
+      return 'text-red-700 dark:text-red-400';
+  }
+}
+
 export function ScanFindingsPanel({
   mode,
   isEmptyInput,
   isGitHubLoading,
   activeFindings,
   filteredFindings,
+  suppressions = [],
   counts,
   severityFilter,
+  activeLocation = null,
+  onSelectLocation,
   onChangeSeverityFilter,
   onLoadSampleSnippet,
   onTriggerFolderPicker,
@@ -49,6 +68,11 @@ export function ScanFindingsPanel({
         <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
           {filteredFindings.length}{' '}
           {filteredFindings.length === 1 ? 'Lead Shown' : 'Leads Shown'}
+          {suppressions.length > 0 && (
+            <span className="ml-2 font-normal text-slate-500 dark:text-slate-400">
+              ({suppressions.length} suppressed inline)
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1 text-xs font-mono tabular-nums">
@@ -86,9 +110,9 @@ export function ScanFindingsPanel({
                 : 'Enter any public GitHub URL or owner/repo on the left.'}
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-            Checks secrets, SQL/command injection, wildcard CORS, unsafe HTML/token storage, stale
-            AI models, missing timeouts/token caps, Performance/SEO gaps, and accessibility
-            regressions.
+            Checks secrets, SQL/command injection, SSRF, XSS, SSTI, NoSQL and header injection,
+            wildcard CORS, stale AI models, missing timeouts/token caps, Performance/SEO gaps, and
+            accessibility regressions.
           </p>
           {mode === 'snippet' ? (
             <button
@@ -132,48 +156,132 @@ export function ScanFindingsPanel({
         </div>
       ) : (
         <div className="divide-y divide-slate-200 dark:divide-slate-800">
-          {filteredFindings.map((finding) => (
-            <div
-              key={finding.id}
-              className="p-4 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className={severityStyle(finding.severity)}>{finding.severity}</span>
-                  <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
-                    ·
-                  </span>
-                  <span className="text-slate-600 dark:text-slate-400">{finding.category}</span>
-                  <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
-                    ·
-                  </span>
-                  <code className="font-mono text-slate-700 dark:text-slate-300">
-                    {finding.ruleId}
-                  </code>
+          {filteredFindings.map((finding) => {
+            const targetFile = finding.file ?? '';
+            return (
+              <div
+                key={finding.id}
+                className="p-4 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={severityStyle(finding.severity)}>{finding.severity}</span>
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="text-slate-600 dark:text-slate-400">{finding.category}</span>
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                      ·
+                    </span>
+                    <code className="font-mono text-slate-700 dark:text-slate-300">
+                      {finding.ruleId}
+                    </code>
+                  </div>
+                  {onSelectLocation ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectLocation(targetFile, finding.line)}
+                      className="font-mono text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 underline decoration-slate-300 dark:decoration-slate-700 underline-offset-2 tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100 rounded"
+                    >
+                      {mode !== 'snippet' && finding.file
+                        ? `${finding.file}:${finding.line}`
+                        : `Line ${finding.line}`}
+                    </button>
+                  ) : (
+                    <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                      {mode !== 'snippet' && finding.file
+                        ? `${finding.file}:${finding.line}`
+                        : `Line ${finding.line}`}
+                    </span>
+                  )}
                 </div>
-                <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                  {mode !== 'snippet' && finding.file
-                    ? `${finding.file}:${finding.line}`
-                    : `Line ${finding.line}`}
-                </span>
+
+                <p className="mt-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
+                  {finding.message}
+                </p>
+
+                <pre className="mt-2 px-3 py-2 bg-slate-100 dark:bg-slate-950 text-slate-800 dark:text-slate-200 rounded text-xs font-mono overflow-x-auto border border-slate-200/70 dark:border-slate-800">
+                  {finding.snippet}
+                </pre>
+
+                {finding.trace && finding.trace.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                    <span className="text-slate-500 dark:text-slate-400 font-sans font-medium mr-0.5">
+                      Trace:
+                    </span>
+                    {finding.trace.map((step, sIdx) => {
+                      const isSelected =
+                        activeLocation !== null &&
+                        activeLocation.line === step.line &&
+                        (mode === 'snippet' || activeLocation.file === step.file);
+                      const stepLoc =
+                        mode === 'snippet' ? `L${step.line}` : `${step.file}:${step.line}`;
+                      return (
+                        <span
+                          key={`${step.file}:${step.line}:${step.role}:${sIdx}`}
+                          className="inline-flex items-center gap-1.5"
+                        >
+                          {sIdx > 0 && (
+                            <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">
+                              -&gt;
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onSelectLocation?.(step.file, step.line)}
+                            title={`${step.role}: ${step.label} (${stepLoc})`}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100 ${
+                              isSelected
+                                ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 border-slate-900 dark:border-slate-100'
+                                : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-400 dark:hover:border-slate-600'
+                            }`}
+                          >
+                            <span
+                              className={
+                                isSelected ? 'font-semibold' : `font-semibold ${traceRoleStyle(step.role)}`
+                              }
+                            >
+                              {step.role}
+                            </span>
+                            <span className="opacity-80">{step.label}</span>
+                            <span className="opacity-65 tabular-nums">({stepLoc})</span>
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
+                  <span className="font-medium text-slate-800 dark:text-slate-200">
+                    Fix direction:{' '}
+                  </span>
+                  {finding.remediation}
+                </p>
               </div>
+            );
+          })}
+        </div>
+      )}
 
-              <p className="mt-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
-                {finding.message}
-              </p>
-
-              <pre className="mt-2 px-3 py-2 bg-slate-100 dark:bg-slate-950 text-slate-800 dark:text-slate-200 rounded text-xs font-mono overflow-x-auto border border-slate-200/70 dark:border-slate-800">
-                {finding.snippet}
-              </pre>
-
-              <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
-                <span className="font-medium text-slate-800 dark:text-slate-200">
-                  Fix direction:{' '}
+      {suppressions.length > 0 && (
+        <div className="border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-4 py-3">
+          <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+            Inline Suppressions ({suppressions.length})
+          </p>
+          <ul className="mt-1.5 space-y-1 text-xs font-mono text-slate-600 dark:text-slate-400">
+            {suppressions.map((sup, idx) => (
+              <li key={`${sup.file}:${sup.line}:${sup.ruleId}:${idx}`} className="flex flex-wrap gap-x-2">
+                <span className="text-slate-800 dark:text-slate-200">
+                  {mode !== 'snippet' ? `${sup.file}:${sup.line}` : `Line ${sup.line}`}
                 </span>
-                {finding.remediation}
-              </p>
-            </div>
-          ))}
+                <span>{sup.ruleId}</span>
+                <span className="font-sans text-slate-500 dark:text-slate-400">
+                  Reason: {sup.reason}
+                </span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </div>

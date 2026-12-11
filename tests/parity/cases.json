@@ -1,0 +1,313 @@
+[
+  {
+    "name": "es-named-catch",
+    "files": {
+      "src/net.ts": "export async function loadPage(url: string) {\n  return fetch(url, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/handler.ts": "import { loadPage } from './net';\nexport function handle(req: any) {\n  const target = req.query.url;\n  return loadPage(target);\n}\n"
+    }
+  },
+  {
+    "name": "es-named-safe",
+    "files": {
+      "src/net.ts": "export async function loadPage(url: string) {\n  return fetch(url, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/handler.ts": "import { loadPage } from './net';\nexport function handle(req: any) {\n  return loadPage('https://api.example.com/health');\n}\n"
+    }
+  },
+  {
+    "name": "es-namespace-catch",
+    "files": {
+      "src/net.ts": "export async function loadPage(url: string) {\n  return fetch(url, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/handler.ts": "import * as net from './net';\nexport function handle(req: any) {\n  const target = req.query.url;\n  return net.loadPage(target);\n}\n"
+    }
+  },
+  {
+    "name": "es-namespace-safe",
+    "files": {
+      "src/net.ts": "export async function loadPage(url: string, label: string) {\n  return fetch('https://api.example.com/' + encodeURIComponent(label), { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/handler.ts": "import * as net from './net';\nexport function handle(req: any) {\n  const target = req.query.url;\n  return net.loadPage(target, 'status');\n}\n"
+    }
+  },
+  {
+    "name": "es-aliased-catch",
+    "files": {
+      "src/net.ts": "export async function loadPage(url: string) {\n  return fetch(url, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/handler.ts": "import { loadPage as fetchRemote } from './net';\nexport function handle(req: any) {\n  return fetchRemote(req.query.url);\n}\n"
+    }
+  },
+  {
+    "name": "es-aliased-safe",
+    "files": {
+      "src/net.ts": "export async function loadPage(url: string) {\n  return fetch(url, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/handler.ts": "import { loadPage as fetchRemote } from './net';\nexport function handle(req: any) {\n  const clean = encodeURIComponent(req.query.id);\n  return fetchRemote('https://api.example.com/' + clean);\n}\n"
+    }
+  },
+  {
+    "name": "es-default-catch",
+    "files": {
+      "src/net.ts": "export default async function loadPage(url: string) {\n  return fetch(url, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/handler.ts": "import loadPage from './net';\nexport function handle(req: any) {\n  return loadPage(req.body.endpoint);\n}\n"
+    }
+  },
+  {
+    "name": "es-default-safe",
+    "files": {
+      "src/net.ts": "export default async function loadPage(url: string) {\n  return fetch(url, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/other.ts": "export default function loadPage(url: string) {\n  return url.trim();\n}\n",
+      "src/handler.ts": "import loadPage from './other';\nexport function handle(req: any) {\n  return loadPage(req.body.endpoint);\n}\n"
+    }
+  },
+  {
+    "name": "es-anon-default-catch",
+    "files": {
+      "src/net.ts": "export default function (url: string) {\n  return fetch(url, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/handler.ts": "import loadAnon from './net';\nexport function handle(req: any) {\n  return loadAnon(req.query.url);\n}\n"
+    }
+  },
+  {
+    "name": "es-anon-default-safe",
+    "files": {
+      "src/net.ts": "export default function (url: string) {\n  return fetch(url, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/handler.ts": "import loadAnon from './net';\nexport function handle(req: any) {\n  return loadAnon('https://example.com');\n}\n"
+    }
+  },
+  {
+    "name": "es-barrel-star-catch",
+    "files": {
+      "src/lib/redirect.ts": "export function go(res: any, dest: string) {\n  return res.redirect(dest);\n}\n",
+      "src/lib/index.ts": "export * from './redirect';\n",
+      "src/route.ts": "import { go } from './lib';\nexport function handle(req: any, res: any) {\n  return go(res, req.query.next);\n}\n"
+    }
+  },
+  {
+    "name": "es-barrel-star-safe",
+    "files": {
+      "src/lib/redirect.ts": "export function go(res: any, dest: string) {\n  return res.redirect(dest);\n}\n",
+      "src/lib/index.ts": "export * from './redirect';\n",
+      "src/route.ts": "import { go } from './lib';\nexport function handle(req: any, res: any) {\n  return go(res, '/dashboard');\n}\n"
+    }
+  },
+  {
+    "name": "es-barrel-rename-catch",
+    "files": {
+      "src/lib/redirect.ts": "export function go(res: any, dest: string) {\n  return res.redirect(dest);\n}\n",
+      "src/lib/index.ts": "export { go as sendTo } from './redirect';\n",
+      "src/route.ts": "import { sendTo } from './lib';\nexport function handle(req: any, res: any) {\n  return sendTo(res, req.query.next);\n}\n"
+    }
+  },
+  {
+    "name": "es-barrel-rename-safe",
+    "files": {
+      "src/lib/redirect.ts": "export function go(res: any, dest: string) {\n  return res.redirect(dest);\n}\n",
+      "src/lib/index.ts": "export { go as sendTo } from './redirect';\n",
+      "src/route.ts": "import { sendTo } from './lib';\nexport function handle(req: any, res: any) {\n  return sendTo(res, '/settings');\n}\n"
+    }
+  },
+  {
+    "name": "es-at-alias-catch",
+    "files": {
+      "src/net.ts": "export function pull(u: string) {\n  return fetch(u, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/routes/item.ts": "import { pull } from '@/net';\nexport function handle(req: any) {\n  return pull(req.query.u);\n}\n"
+    }
+  },
+  {
+    "name": "es-at-alias-safe",
+    "files": {
+      "src/net.ts": "export function pull(u: string) {\n  return fetch(u, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/routes/item.ts": "import { pull } from 'external-fetcher';\nexport function handle(req: any) {\n  return pull(req.query.u);\n}\n"
+    }
+  },
+  {
+    "name": "es-js-to-ts-catch",
+    "files": {
+      "src/net.ts": "export function pull(u: string) {\n  return fetch(u, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/route.ts": "import { pull } from './net.js';\nexport function handle(req: any) {\n  return pull(req.query.u);\n}\n"
+    }
+  },
+  {
+    "name": "es-js-to-ts-safe",
+    "files": {
+      "src/net.ts": "export function pull(u: string) {\n  return fetch(u, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/route.ts": "import { pull } from './net.js';\nexport function handle(req: any) {\n  return pull('https://api.example.com');\n}\n"
+    }
+  },
+  {
+    "name": "cjs-destructured-catch",
+    "files": {
+      "src/files.js": "const fs = require('fs');\nfunction readDoc(name) {\n  return fs.readFileSync(name, 'utf8');\n}\nmodule.exports = { readDoc };\n",
+      "src/route.js": "const { readDoc } = require('./files');\nfunction handle(req) {\n  return readDoc(req.params.file);\n}\n"
+    }
+  },
+  {
+    "name": "cjs-destructured-safe",
+    "files": {
+      "src/files.js": "const fs = require('fs');\nconst path = require('path');\nfunction readDoc(name) {\n  return fs.readFileSync(path.basename(name), 'utf8');\n}\nmodule.exports = { readDoc };\n",
+      "src/route.js": "const { readDoc } = require('./files');\nfunction handle(req) {\n  return readDoc(req.params.file);\n}\n"
+    }
+  },
+  {
+    "name": "cjs-module-catch",
+    "files": {
+      "src/files.js": "const fs = require('fs');\nfunction readDoc(name) {\n  return fs.readFileSync(name, 'utf8');\n}\nmodule.exports = { readDoc };\n",
+      "src/route.js": "const files = require('./files');\nfunction handle(req) {\n  return files.readDoc(req.params.file);\n}\n"
+    }
+  },
+  {
+    "name": "cjs-module-safe",
+    "files": {
+      "src/files.js": "const fs = require('fs');\nfunction readDoc(name) {\n  return fs.readFileSync(name, 'utf8');\n}\nmodule.exports = { readDoc };\n",
+      "src/route.js": "const files = require('./files');\nfunction handle(req) {\n  return files.readDoc('README.md');\n}\n"
+    }
+  },
+  {
+    "name": "cjs-default-fn-catch",
+    "files": {
+      "src/loader.js": "const fs = require('fs');\nmodule.exports = function loadFile(p) {\n  return fs.readFileSync(p, 'utf8');\n};\n",
+      "src/route.js": "const loadFile = require('./loader');\nfunction handle(req) {\n  return loadFile(req.query.path);\n}\n"
+    }
+  },
+  {
+    "name": "cjs-default-fn-safe",
+    "files": {
+      "src/loader.js": "const fs = require('fs');\nmodule.exports = function loadFile(p) {\n  return fs.readFileSync(p, 'utf8');\n};\n",
+      "src/route.js": "const loadFile = require('./loader');\nfunction handle(req) {\n  return loadFile('static.txt');\n}\n"
+    }
+  },
+  {
+    "name": "cjs-exports-prop-catch",
+    "files": {
+      "src/loader.js": "const fs = require('fs');\nexports.loadFile = function (p) {\n  return fs.readFileSync(p, 'utf8');\n};\n",
+      "src/route.js": "const { loadFile } = require('./loader');\nfunction handle(req) {\n  return loadFile(req.query.path);\n}\n"
+    }
+  },
+  {
+    "name": "cjs-exports-prop-safe",
+    "files": {
+      "src/loader.js": "const fs = require('fs');\nexports.loadFile = function (p) {\n  return fs.readFileSync(p, 'utf8');\n};\n",
+      "src/route.js": "const { loadFile } = require('./loader');\nfunction handle(req) {\n  return loadFile('notes.txt');\n}\n"
+    }
+  },
+  {
+    "name": "xfile-return-catch",
+    "files": {
+      "src/input.ts": "export function readNext(req: any) {\n  return req.query.next;\n}\n",
+      "src/route.ts": "import { readNext } from './input';\nexport function handle(req: any, res: any) {\n  const dest = readNext(req);\n  return res.redirect(dest);\n}\n"
+    }
+  },
+  {
+    "name": "xfile-return-safe",
+    "files": {
+      "src/input.ts": "export function readNext(req: any) {\n  return '/home';\n}\n",
+      "src/route.ts": "import { readNext } from './input';\nexport function handle(req: any, res: any) {\n  const dest = readNext(req);\n  return res.redirect(dest);\n}\n"
+    }
+  },
+  {
+    "name": "xfile-two-hop-catch",
+    "files": {
+      "src/sink.ts": "export function doFetch(url: string) {\n  return fetch(url, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/mid.ts": "import { doFetch } from './sink';\nexport function relay(u: string) {\n  return doFetch(u);\n}\n",
+      "src/entry.ts": "import { relay } from './mid';\nexport function handle(req: any) {\n  return relay(req.query.url);\n}\n"
+    }
+  },
+  {
+    "name": "xfile-two-hop-safe",
+    "files": {
+      "src/sink.ts": "export function doFetch(url: string) {\n  return fetch(url, { signal: AbortSignal.timeout(5000) });\n}\n",
+      "src/mid.ts": "import { doFetch } from './sink';\nexport function relay(u: string) {\n  return doFetch('https://api.example.com/fixed');\n}\n",
+      "src/entry.ts": "import { relay } from './mid';\nexport function handle(req: any) {\n  return relay(req.query.url);\n}\n"
+    }
+  },
+  {
+    "name": "py-from-import-catch",
+    "files": {
+      "app/http_client.py": "import requests\ndef get_remote(url):\n    return requests.get(url, timeout=5)\n",
+      "app/views.py": "from app.http_client import get_remote\ndef handle(request):\n    return get_remote(request.args['url'])\n"
+    }
+  },
+  {
+    "name": "py-from-import-safe",
+    "files": {
+      "app/http_client.py": "import requests\ndef get_remote(url):\n    return requests.get(url, timeout=5)\n",
+      "app/views.py": "from app.http_client import get_remote\ndef handle(request):\n    return get_remote('https://api.example.com')\n"
+    }
+  },
+  {
+    "name": "py-relative-import-catch",
+    "files": {
+      "app/__init__.py": "",
+      "app/files.py": "def read_doc(path):\n    return open(path).read()\n",
+      "app/views.py": "from .files import read_doc\ndef handle(request):\n    return read_doc(request.args['doc'])\n"
+    }
+  },
+  {
+    "name": "py-relative-import-safe",
+    "files": {
+      "app/__init__.py": "",
+      "app/files.py": "import os\ndef read_doc(path):\n    return open(os.path.basename(path)).read()\n",
+      "app/views.py": "from .files import read_doc\ndef handle(request):\n    return read_doc(request.args['doc'])\n"
+    }
+  },
+  {
+    "name": "py-from-pkg-mod-alias-catch",
+    "files": {
+      "pkg/__init__.py": "",
+      "pkg/client.py": "import requests\ndef fetch_url(u):\n    return requests.get(u, timeout=5)\n",
+      "pkg/handler.py": "from pkg import client as c\ndef handle(request):\n    return c.fetch_url(request.args['u'])\n"
+    }
+  },
+  {
+    "name": "py-from-pkg-mod-alias-safe",
+    "files": {
+      "pkg/__init__.py": "",
+      "pkg/client.py": "import requests\ndef fetch_url(u):\n    return requests.get(u, timeout=5)\n",
+      "pkg/handler.py": "from pkg import client as c\ndef handle(request):\n    return c.fetch_url('https://example.com')\n"
+    }
+  },
+  {
+    "name": "py-import-pkg-mod-catch",
+    "files": {
+      "pkg/__init__.py": "",
+      "pkg/client.py": "import requests\ndef fetch_url(u):\n    return requests.get(u, timeout=5)\n",
+      "pkg/handler.py": "import pkg.client\ndef handle(request):\n    return pkg.client.fetch_url(request.args['u'])\n"
+    }
+  },
+  {
+    "name": "py-import-pkg-mod-safe",
+    "files": {
+      "pkg/__init__.py": "",
+      "pkg/client.py": "import requests\ndef fetch_url(u):\n    return requests.get(u, timeout=5)\n",
+      "pkg/handler.py": "import pkg.client\ndef handle(request):\n    return pkg.client.fetch_url('https://example.com')\n"
+    }
+  },
+  {
+    "name": "py-import-pkg-mod-alias-catch",
+    "files": {
+      "pkg/__init__.py": "",
+      "pkg/client.py": "import requests\ndef fetch_url(u):\n    return requests.get(u, timeout=5)\n",
+      "pkg/handler.py": "import pkg.client as C\ndef handle(request):\n    return C.fetch_url(request.args['u'])\n"
+    }
+  },
+  {
+    "name": "py-import-pkg-mod-alias-safe",
+    "files": {
+      "pkg/__init__.py": "",
+      "pkg/client.py": "import requests\ndef fetch_url(u):\n    return requests.get(u, timeout=5)\n",
+      "pkg/handler.py": "import pkg.client as C\ndef handle(request):\n    return C.fetch_url('https://example.com')\n"
+    }
+  },
+  {
+    "name": "py-init-reexport-catch",
+    "files": {
+      "pkg/__init__.py": "from .client import fetch_url\n",
+      "pkg/client.py": "import requests\ndef fetch_url(u):\n    return requests.get(u, timeout=5)\n",
+      "route.py": "from pkg import fetch_url\ndef handle(request):\n    return fetch_url(request.args['u'])\n"
+    }
+  },
+  {
+    "name": "py-init-reexport-safe",
+    "files": {
+      "pkg/__init__.py": "from .client import fetch_url\n",
+      "pkg/client.py": "import requests\ndef fetch_url(u):\n    return requests.get(u, timeout=5)\n",
+      "route.py": "from pkg import fetch_url\ndef handle(request):\n    return fetch_url('https://example.com')\n"
+    }
+  }
+]

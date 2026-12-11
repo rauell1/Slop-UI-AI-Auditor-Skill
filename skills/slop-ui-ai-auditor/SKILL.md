@@ -33,13 +33,13 @@ the project's real toolchain.
    no real brand system exists.
 3. **Progressive disclosure.** Run the deterministic pre-scan first, then load
    only the reference playbooks relevant to the target repository:
-   - `references/ai-and-slop-audit.md` — dead/duplicate fixes, async boundaries,
+   - `references/ai-and-slop-audit.md`: dead/duplicate fixes, async boundaries,
      and AI/LLM reliability.
-   - `references/security-and-api-audit.md` — APIs, auth, database queries,
+   - `references/security-and-api-audit.md`: APIs, auth, database queries,
      uploads, external fetches, AI endpoints, and deployment configs.
-   - `references/ui-ux-audit.md` + `references/domain-design-blueprints.md` —
+   - `references/ui-ux-audit.md` + `references/domain-design-blueprints.md`:
      whenever web, desktop, or mobile UI exists.
-   - `references/performance-and-seo-audit.md` — Core Web Vitals, asset/bundle
+   - `references/performance-and-seo-audit.md`: Core Web Vitals, asset/bundle
      hygiene, and SEO metadata on public web apps and sites.
 4. **Fix root causes cleanly.** Never paper over issues with duplicate files,
    empty `catch {}` blocks, `as any` casts, wildcard CORS, or CSS `!important`
@@ -76,31 +76,52 @@ Inspect whichever exist at the root or workspace packages:
 
 ### 1.3 Run Deterministic Pre-Scan (Local or CI)
 When Python 3 is available, run the zero-dependency pre-scanner from this skill
-folder against the target repository—it auto-detects stack, verify/audit
+folder against the target repository. It auto-detects stack, verify/audit
 commands, probable industry from `README.md`, and existing CSS brand colors:
 
 ```bash
 python3 <skill-dir>/scripts/scan_slop.py <repo-root> --format markdown
 ```
 
-For CI Pull Request gates, pass `--fail-on high` (or `critical`) and optional
-`--exclude <glob>` flags (`.slopignore` at repo root is loaded automatically).
+For CI Pull Request gates, pass `--fail-on high` (or `critical`), optional
+`--exclude <glob>` flags (`.slopignore` at repo root is loaded automatically),
+`--format sarif` for GitHub Code Scanning (`SARIF 2.1.0` with `codeFlows`),
+`--baseline <path>` / `--write-baseline <path>` to suppress known findings by
+`(rule_id, file, snippet hash)` even when line numbers shift, and `--jobs N`
+for multi-process scanning on large repositories. Inline suppressions require
+a non-empty reason: `// slop-ignore: <rule-id> <reason>` (JS/TS) or
+`# slop-ignore: <rule-id> <reason>` (Python).
+
 The scanner runs Python stdlib AST checks, comment-stripped multi-line JS/TS
-checks, and repository-wide request-input tracking: variables assigned from
-`req.query`, `req.body`, `request.args` and similar are followed through later
-assignments, helper-function parameters and return values (including
-`this.`/`self.` method calls and multi-level call chains) into outbound URLs
-(SSRF), file paths, shell commands, CORS headers and redirects. Calls into other
-files of the project are followed too, through ES `import` (named, default,
-`* as`, `export ... from` barrels, `@/` and `~/` aliases), CommonJS `require` and
-`module.exports`, and Python `from ... import` and `import ... as`, relative or
-absolute. Such a finding is reported in the file that holds the sink and names
-the file and line where the request input was passed in. Values wrapped in
-sanitizers such as `basename` or `secure_filename` are not reported. Packages
-from `node_modules` or site-packages are not followed.
+checks, and repository-wide request-input tracking across 11 sink classes:
+SSRF (`ssrf-user-controlled-url`), path traversal (`path-traversal-user-input`),
+shell commands (`shell-command-interpolation`), reflected CORS
+(`reflected-cors-origin`), open redirects (`open-redirect-user-input`),
+SQL injection (`sql-injection-user-input`), XSS (`xss-user-input`),
+template injection (`template-injection-user-input`), dynamic code eval
+(`code-eval-user-input`), NoSQL injection (`nosql-injection-user-input`),
+and response header injection (`header-injection-user-input`).
+
+Request sources cover Express/Fastify, Koa, Next.js App Router route handlers
+and page `searchParams`/`params`, NestJS parameter decorators (`@Query`,
+`@Param`, `@Body`, `@Headers`, `@Req`), FastAPI route parameters, Django views,
+and AWS Lambda `event` objects. Values are followed through single-line arrow
+bodies, array callbacks (`.map`/`.forEach`/`.flatMap`/`.filter`), Python `for`
+loops and comprehensions, `res.locals`/`req.locals` middleware handoffs,
+helper-function parameters and return values, class instances
+(`new Service().load(x)`, `this.service.load(x)`, `self.service.load(x)`),
+and cross-file imports via ES `import`, CommonJS `require`, Python `import`,
+`tsconfig.json` `paths`/`baseUrl`, and monorepo workspace packages. Each
+tracked finding includes a structured `trace` (`source`, `call`, `return`,
+`sink`) pointing to every hop. Values wrapped in sanitizers (such as
+`basename`, `secure_filename`, `DOMPurify.sanitize`, `html.escape`, or
+`bleach.clean`) or validated by regex guards are not reported. Packages inside
+`node_modules` or `site-packages` are not followed.
+
 It also detects deeper tools (`eslint`, `semgrep`, `ruff`, `playwright`,
-`lighthouse`) on PATH. Pass `--watch --interval 2` for live local deltas as you
-edit. Treat pre-scan hits as **leads**—verify surrounding code before editing.
+`lighthouse`) on PATH. Pass `--watch --interval 2` for live local deltas with
+incremental per-file and reverse-importer caching as you edit. Treat pre-scan
+hits as **leads**: verify surrounding code before editing.
 
 ---
 
@@ -164,7 +185,7 @@ Whenever frontend or mobile UI exists, read `references/ui-ux-audit.md`,
    single-elevation surfaces (no nested cards-in-cards, static pill soup, thick
    left accent bars, or fake telemetry), and clean CSS without specificity wars.
 3. **Harden responsive layouts, async states, a11y & Web Vitals:** Eliminate
-   horizontal overflow (`360px`–`1440px`), enforce single-line controls, ensure
+   horizontal overflow (`360px` to `1440px`), enforce single-line controls, ensure
    loading/empty/error/double-submit states, verify WCAG AA contrast and
    keyboard focus, protect LCP/CLS/INP, optimize images/fonts, and verify page
    titles, descriptions, OG tags, and semantic headings.

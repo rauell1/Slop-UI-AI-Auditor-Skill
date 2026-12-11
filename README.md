@@ -15,12 +15,12 @@ Built on the open `SKILL.md` standard with progressive disclosure, a zero-depend
 
 ## Why This Exists
 
-AI coding tools move fast—but repeated prompts often leave behind dead duplicate files, no-op handlers, unvalidated LLM calls, exposed secrets, weak API routes, and cookie-cutter UI layouts that ignore the product's actual industry.
+AI coding tools move fast, but repeated prompts often leave behind dead duplicate files, no-op handlers, unvalidated LLM calls, exposed secrets, weak API routes, and cookie-cutter UI layouts that ignore the product's actual industry.
 
 `slop-ui-ai-auditor` solves all four problems in one repeatable workflow:
 
 1. **Adapts to the repository and its industry first:** Auto-detects stack, package manager, verification/audit commands, and reads `README.md`, routes, and CSS tokens to identify the business domain (e.g., Healthcare & Hospitals, Marketing/SaaS, Energy/Climate, E-Commerce/FinTech/Hospitality, Education/Government/DevTools).
-2. **Preserves real brand identity:** Keeps existing logos and brand colors if present—harmonizing them into clean WCAG AA 60-30-10 tokens—and synthesizes a domain-native palette only when none exists.
+2. **Preserves real brand identity:** Keeps existing logos and brand colors if present (harmonizing them into clean WCAG AA 60-30-10 tokens), and synthesizes a domain-native palette only when none exists.
 3. **Hardens every vulnerable path:** Audits authentication, resource ownership (IDOR), SQL/NoSQL/command injection, XSS, CSRF, path traversal, SSRF, secrets, CORS, security headers, rate limits, AI prompt safety/cost caps, and native lockfile dependency audits.
 4. **Verifies before reporting:** Re-runs typecheck, lint, lockfile audits, tests, and production builds after edits, reporting an explicit **Verified vs. Unverified** matrix.
 
@@ -38,8 +38,8 @@ skills/slop-ui-ai-auditor/
 │   ├── performance-and-seo-audit.md        # Core Web Vitals (LCP/CLS/INP), assets, fonts & SEO metadata
 │   └── ai-and-slop-audit.md                # Dead/duplicate fixes, no-ops, async timeouts & schema contracts
 └── scripts/
-    ├── scan_slop.py                        # Zero-dep Python 3.8+ AST, multi-line & cross-file request-input tracking pre-scanner (--watch/--fail-on)
-    ├── benchmark_scanner.py                # Automated Precision/Recall/F1 rule test & throughput benchmark suite
+    ├── scan_slop.py                        # Zero-dep Python 3.8+ AST, multi-line & cross-file taint pre-scanner (SARIF/baseline/watch/jobs)
+    ├── benchmark_scanner.py                # Automated Precision/Recall/F1 suite (126 fixtures) + 3,000-file graph throughput benchmark
     └── verify_runtime.mjs                  # Zero-dep Node 18+ HTTP header, SEO, TTFB & optional Playwright verifier
 ```
 
@@ -50,9 +50,9 @@ skills/slop-ui-ai-auditor/
 - **Skill Package Explorer:** Browse all 9 skill files in rendered Markdown preview or line-numbered raw source, copy individual files, or export the complete `slop-ui-ai-auditor.zip` bundle in one click.
 - **Domain Blueprints & README Auto-Detector:** Paste or upload a project's `README.md` to automatically detect the matching industry blueprint, extract existing CSS brand colors, inspect typography/palette/UX structures, and send presets straight to the Prompt Builder.
 - **4-Domain Interactive Audit Checklist:** Searchable, filterable checklists parsed directly from the reference playbooks (`Security & APIs`, `21st-C UI/UX`, `Performance & SEO`, `AI & Slop`) with local progress persistence and Markdown sign-off export.
-- **Real-Time Security, SEO & Slop Scanner:** Audit single snippets, connect a local project folder with **Live Folder Watch** (auto-re-scans whenever you save files in your editor), or paste any **public GitHub repository URL** to scan live metadata (including missing GitHub About/Topics checks), auto-detect industry/brand tokens, and export `.md` or `.json` reports.
-- **Benchmarks & Eval Suite:** Run live Precision, Recall, F1, and synthetic 500-file throughput benchmarks in the browser or via CLI (`benchmark_scanner.py`), and verify live web apps with `verify_runtime.mjs`.
-- **Prompt Builder & GitHub Actions CI Generator:** Generate tailored prompts for any stack/domain and copy ready-to-use GitHub Actions PR workflows (`--fail-on high|critical`) plus `.slopignore` configs.
+- **Real-Time Security, SEO & Slop Scanner:** Audit single snippets, connect a local project folder with **Live Folder Watch** (auto-re-scans whenever you save files in your editor), or paste any **public GitHub repository URL** to scan live metadata (including missing GitHub About/Topics checks), inspect clickable cross-file taint traces (`source` -> `call` -> `return` -> `sink`) with jump-to-line viewing, review inline `slop-ignore` suppressions, auto-detect industry/brand tokens, and export `.md` or `.json` reports.
+- **Benchmarks & Eval Suite:** Run live Precision, Recall, F1 (118 browser fixtures / 126 Python fixtures), and synthetic throughput benchmarks in the browser or via CLI (`benchmark_scanner.py`), and verify live web apps with `verify_runtime.mjs`.
+- **Prompt Builder & GitHub Actions CI Generator:** Generate tailored prompts for any stack/domain and copy ready-to-use GitHub Actions PR workflows (`--fail-on high|critical`, SARIF upload) plus `.slopignore` configs.
 - **Light & Dark Theme Support:** Built-in appearance switcher with full contrast parity across every view.
 
 ---
@@ -79,20 +79,41 @@ Requires Python 3.8+ (zero external `pip` packages):
 # Local Markdown pre-scan (auto-detects stack, README domain, CSS brand colors & leads)
 python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py /path/to/repo --format markdown
 
-# Structured JSON output
+# Structured JSON output (includes structured taint trace arrays and suppressions)
 python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py /path/to/repo --format json
 
-# CI/CD Pull Request gate (exits 1 if High or Critical leads exist; honors .slopignore)
-python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --format markdown --fail-on high --exclude 'tests/fixtures/*'
+# SARIF 2.1.0 output with codeFlows for GitHub Code Scanning
+python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --format sarif --output results.sarif
 
-# Real-time watch mode (re-scans on file save with +new / -resolved deltas)
+# Baseline workflow (record existing findings, then fail only on newly introduced leads)
+python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --write-baseline .slop-baseline.json
+python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --baseline .slop-baseline.json --fail-on high
+
+# CI/CD Pull Request gate with multi-process scanning (honors .slopignore and inline slop-ignore)
+python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --format markdown --fail-on high --jobs 4 --exclude 'tests/fixtures/*'
+
+# Real-time watch mode (incremental per-file & reverse-importer cache with +new / -resolved deltas)
 python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --watch --interval 2
 
-# Automated Precision / Recall / F1 rule test suite & 500-file throughput benchmark
+# Automated Precision / Recall / F1 suite (126 fixtures) & 3,000-file import graph benchmark
 python3 skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py --scale-files 500
 
 # Live runtime verification (HTTP security headers, SEO, TTFB, optional Playwright overflow)
 node skills/slop-ui-ai-auditor/scripts/verify_runtime.mjs http://localhost:3000
+```
+
+### GitHub Code Scanning (SARIF Upload)
+
+Upload `scan_slop.py` findings directly to the GitHub Security tab with taint `codeFlows`:
+
+```yaml
+- name: Run slop-ui-ai-auditor SARIF scan
+  run: python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --format sarif --output slop-results.sarif --fail-on high
+- name: Upload SARIF to GitHub Code Scanning
+  if: always()
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: slop-results.sarif
 ```
 
 ---
@@ -118,6 +139,12 @@ npm run lint
 # Production build
 npm run build
 
-# Scanner accuracy and throughput benchmark (Python)
+# Scanner accuracy and throughput benchmark (Python: 126 fixtures)
 npm run bench
+
+# Browser scanner benchmark (TypeScript: 118 fixtures)
+npm run bench:web
+
+# Python unit tests (cross-file taint, SARIF, baselines, inline ignore, watch cache, --jobs)
+python3 -m unittest discover -s skills/slop-ui-ai-auditor/tests -v
 ```

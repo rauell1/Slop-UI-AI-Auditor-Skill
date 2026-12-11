@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { ArrowRight, Check, Copy, Download, Trash2 } from 'lucide-react';
+import { ArrowRight, Check, Copy, Download, Trash2, X } from 'lucide-react';
 import {
   diffSignatures,
   pickLocalDirectoryHandle,
@@ -26,6 +26,7 @@ import {
   scanCodeSnippet,
   scanProjectFiles,
   shouldScanUploadedPath,
+  type InlineSuppression,
   type MultiFileScanReport,
   type ScanFinding,
   type Severity,
@@ -76,6 +77,10 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
   const watchPollingRef = useRef(false);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const filesInputRef = useRef<HTMLInputElement>(null);
+  const snippetTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const [inspectedLocation, setInspectedLocation] = useState<{ file: string; line: number } | null>(
+    null,
+  );
 
   // Live public GitHub Repo Scanner state
   const [githubInput, setGithubInput] = useState('');
@@ -129,10 +134,11 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
     };
   }, [watchHandle, isWatching, syncWatchedFolder]);
 
-  const snippetFindings: ScanFinding[] = useMemo(
-    () => scanCodeSnippet(filename, code),
-    [filename, code],
-  );
+  const { snippetFindings, snippetSuppressions } = useMemo(() => {
+    const outSuppressions: InlineSuppression[] = [];
+    const findings = scanCodeSnippet(filename, code, undefined, outSuppressions);
+    return { snippetFindings: findings, snippetSuppressions: outSuppressions };
+  }, [filename, code]);
 
   const multiFileReport: MultiFileScanReport | null = useMemo(() => {
     if (uploadedFiles.length === 0) return null;
@@ -149,6 +155,52 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
 
   const activeFindings =
     mode === 'snippet' ? snippetFindings : (activeMultiReport?.findings ?? []);
+
+  const activeSuppressions =
+    mode === 'snippet' ? snippetSuppressions : (activeMultiReport?.suppressions ?? []);
+
+  const activeSourceFiles = useMemo(() => {
+    if (mode === 'folder') return uploadedFiles;
+    if (mode === 'github') return githubResult?.files ?? [];
+    return [];
+  }, [mode, uploadedFiles, githubResult]);
+
+  const inspectedSource = useMemo(() => {
+    if (!inspectedLocation || mode === 'snippet') return null;
+    const normTarget = inspectedLocation.file.replace(/\\/g, '/').replace(/^\.\//, '');
+    const match = activeSourceFiles.find((f) => {
+      const norm = f.path.replace(/\\/g, '/').replace(/^\.\//, '');
+      return norm === normTarget || norm.endsWith(`/${normTarget}`);
+    });
+    if (!match) return null;
+    const allLines = match.content.split('\n');
+    const startLine = Math.max(1, inspectedLocation.line - 8);
+    const endLine = Math.min(allLines.length, inspectedLocation.line + 8);
+    const slice = allLines.slice(startLine - 1, endLine).map((text, idx) => ({
+      lineNumber: startLine + idx,
+      text,
+    }));
+    return { path: match.path, targetLine: inspectedLocation.line, lines: slice };
+  }, [inspectedLocation, mode, activeSourceFiles]);
+
+  const handleSelectLocation = useCallback(
+    (file: string, line: number) => {
+      setInspectedLocation({ file, line });
+      if (mode === 'snippet' && snippetTextareaRef.current) {
+        const lines = code.split('\n');
+        const clamped = Math.max(1, Math.min(line, lines.length));
+        let startOffset = 0;
+        for (let k = 0; k < clamped - 1; k += 1) startOffset += lines[k].length + 1;
+        const endOffset = startOffset + (lines[clamped - 1]?.length ?? 0);
+        const ta = snippetTextareaRef.current;
+        ta.focus();
+        ta.setSelectionRange(startOffset, endOffset);
+        const lineHeight = 24;
+        ta.scrollTop = Math.max(0, (clamped - 4) * lineHeight);
+      }
+    },
+    [mode, code],
+  );
 
   const filteredFindings = useMemo(() => {
     if (severityFilter === 'All') return activeFindings;
@@ -197,6 +249,7 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
       setGithubResult(null);
     }
     setSeverityFilter('All');
+    setInspectedLocation(null);
   };
 
   const handleConnectLiveFolder = async () => {
@@ -483,6 +536,7 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
               onClick={() => {
                 setMode(tab.id);
                 setSeverityFilter('All');
+                setInspectedLocation(null);
               }}
               className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100 ${
                 mode === tab.id
@@ -601,6 +655,7 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
                   Source code to scan
                 </label>
                 <textarea
+                  ref={snippetTextareaRef}
                   id="scanner-code"
                   value={code}
                   onChange={(e) => {
@@ -653,6 +708,41 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
               onDisconnectWatch={handleDisconnectWatch}
             />
           )}
+
+          {inspectedSource && (
+            <div className="border-t border-slate-200 dark:border-slate-800 bg-slate-950 text-slate-100">
+              <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2 text-xs font-mono">
+                <span className="truncate text-slate-200">
+                  {inspectedSource.path}:{inspectedSource.targetLine}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setInspectedLocation(null)}
+                  aria-label="Close source inspector"
+                  className="p-1 text-slate-400 hover:text-white rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-100"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+              <div className="overflow-x-auto py-2 text-xs font-mono leading-5">
+                {inspectedSource.lines.map((row) => (
+                  <div
+                    key={row.lineNumber}
+                    className={`flex px-3 ${
+                      row.lineNumber === inspectedSource.targetLine
+                        ? 'bg-amber-500/20 text-amber-100'
+                        : 'text-slate-300'
+                    }`}
+                  >
+                    <span className="w-10 shrink-0 select-none text-right pr-3 text-slate-500 tabular-nums">
+                      {row.lineNumber}
+                    </span>
+                    <span className="whitespace-pre">{row.text || ' '}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <ScanFindingsPanel
@@ -661,8 +751,11 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
           isGitHubLoading={githubLoading}
           activeFindings={activeFindings}
           filteredFindings={filteredFindings}
+          suppressions={activeSuppressions}
           counts={counts}
           severityFilter={severityFilter}
+          activeLocation={inspectedLocation}
+          onSelectLocation={handleSelectLocation}
           onChangeSeverityFilter={setSeverityFilter}
           onLoadSampleSnippet={() => handleLoadFixture(SAMPLE_FIXTURES[0].id)}
           onTriggerFolderPicker={() => folderInputRef.current?.click()}

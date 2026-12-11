@@ -9,9 +9,23 @@ import {
   extractBrandColorsFromText,
   type DomainDetectionResult,
 } from './domainBlueprints';
-import { analyzeRepositoryTaint, analyzeRequestTaintFull, blankNonCode, posixNorm, type TaintAnalysis } from './requestTaint';
+import {
+  analyzeRepositoryTaint,
+  analyzeRequestTaintFull,
+  blankNonCode,
+  posixNorm,
+  type TaintAnalysis,
+  type TaintTraceStep,
+} from './requestTaint';
 
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low';
+
+export interface InlineSuppression {
+  file: string;
+  line: number;
+  ruleId: string;
+  reason: string;
+}
 
 export interface ScanFinding {
   id: string;
@@ -23,6 +37,7 @@ export interface ScanFinding {
   message: string;
   remediation: string;
   snippet: string;
+  trace?: TaintTraceStep[];
 }
 
 export interface UploadedSourceFile {
@@ -36,6 +51,7 @@ export interface MultiFileScanReport {
   skippedFiles: number;
   totalLines: number;
   findings: ScanFinding[];
+  suppressions?: InlineSuppression[];
   bySeverity: Record<Severity, number>;
   domainDetection: DomainDetectionResult;
   brandColors: string[];
@@ -223,7 +239,7 @@ const LINE_RULES: RuleDefinition[] = [
     severity: 'High',
     category: 'Security & API',
     message: 'Wildcard CORS policy detected on API surface',
-    remediation: 'Restrict CORS to an explicit allowlist of trusted origins—never use `*` on authenticated or credentialed endpoints.',
+    remediation: 'Restrict CORS to an explicit allowlist of trusted origins; never use `*` on authenticated or credentialed endpoints.',
     pattern:
       /(?:Access-Control-Allow-Origin["'`]?\s*[,:]\s*["'`]\*["'`]|\bcors\s*\(\s*\)|\borigin\s*:\s*(?:["'`]\*["'`]|true\b))/,
     extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.toml', '.json'],
@@ -400,11 +416,35 @@ export function shouldScanUploadedPath(path: string, sizeBytes: number): boolean
   return SCANNABLE_EXTENSIONS.has(getExtension(basename));
 }
 
+const SLOP_IGNORE_RE = /(?:\/\/|#)\s*slop-ignore:\s*([a-z0-9-]+)[ \t]+(\S.*)$/i;
+
+export function extractInlineIgnores(lines: string[], content = ''): Map<number, Map<string, string>> {
+  const ignores = new Map<number, Map<string, string>>();
+  if (content && !content.toLowerCase().includes('slop-ignore:')) return ignores;
+  lines.forEach((raw, idx) => {
+    if (!raw.toLowerCase().includes('slop-ignore:')) return;
+    const m = SLOP_IGNORE_RE.exec(raw);
+    if (!m) return;
+    const reason = m[2].trim();
+    if (!reason) return;
+    const lineNo = idx + 1;
+    const ruleId = m[1].toLowerCase();
+    if (!ignores.has(lineNo)) ignores.set(lineNo, new Map());
+    ignores.get(lineNo)!.set(ruleId, reason);
+  });
+  return ignores;
+}
+
 /**
  * Scan one file. `precomputedTaint` carries this file's share of a multi-file request-input
  * analysis (see `scanProjectFiles`); without it the file is analyzed on its own.
  */
-export function scanCodeSnippet(filename: string, code: string, precomputedTaint?: TaintAnalysis): ScanFinding[] {
+export function scanCodeSnippet(
+  filename: string,
+  code: string,
+  precomputedTaint?: TaintAnalysis,
+  outSuppressions?: InlineSuppression[],
+): ScanFinding[] {
   const findings: ScanFinding[] = [];
   const ext = getExtension(filename);
   const stem = getStem(filename);
@@ -425,7 +465,7 @@ export function scanCodeSnippet(filename: string, code: string, precomputedTaint
     });
   }
 
-  // Skip scanning Markdown docs for code/slop patterns—Markdown is used for README domain detection
+  // Skip scanning Markdown docs for code/slop patterns; Markdown is used for README domain detection
   if (ext === '.md') {
     return findings;
   }
@@ -635,7 +675,13 @@ export function scanCodeSnippet(filename: string, code: string, precomputedTaint
   if (taint.cleared.size) {
     // The tracker proved these lines clean (sanitizer or helper), so drop pattern-rule hits there.
     for (let k = findings.length - 1; k >= 0; k -= 1) {
-      if (taint.cleared.has(`${findings[k].line}:${findings[k].ruleId}`)) findings.splice(k, 1);
+      const f = findings[k];
+      if (
+        taint.cleared.has(`${f.line}:${f.ruleId}`) ||
+        (f.ruleId === 'dangerous-html' && taint.cleared.has(`${f.line}:xss-user-input`))
+      ) {
+        findings.splice(k, 1);
+      }
     }
   }
   const already = new Set(findings.map((f) => `${f.line}:${f.ruleId}`));
@@ -653,7 +699,22 @@ export function scanCodeSnippet(filename: string, code: string, precomputedTaint
       message: hit.message,
       remediation: hit.remediation,
       snippet: (lines[hit.line - 1] ?? '').trim().slice(0, 120),
+      trace: hit.trace && hit.trace.length ? hit.trace : undefined,
     });
+  }
+
+  // Apply inline `// slop-ignore: <rule-id> <reason>` / `# slop-ignore: <rule-id> <reason>` suppressions
+  const inlineIgnores = extractInlineIgnores(lines, code);
+  if (inlineIgnores.size) {
+    for (let k = findings.length - 1; k >= 0; k -= 1) {
+      const f = findings[k];
+      const reason =
+        inlineIgnores.get(f.line)?.get(f.ruleId) ?? inlineIgnores.get(f.line - 1)?.get(f.ruleId);
+      if (reason) {
+        outSuppressions?.push({ file: filename, line: f.line, ruleId: f.ruleId, reason });
+        findings.splice(k, 1);
+      }
+    }
   }
 
   return findings.sort((a, b) => {
@@ -667,6 +728,7 @@ export function scanProjectFiles(
   skippedFiles = 0,
 ): MultiFileScanReport {
   const allFindings: ScanFinding[] = [];
+  const suppressions: InlineSuppression[] = [];
   const domainCorpusParts: string[] = [];
   const cssParts: string[] = [];
   let totalLines = 0;
@@ -702,7 +764,7 @@ export function scanProjectFiles(
       cssParts.push(file.content);
     }
 
-    const fileFindings = scanCodeSnippet(file.path, file.content, taintByFile.get(file.path));
+    const fileFindings = scanCodeSnippet(file.path, file.content, taintByFile.get(file.path), suppressions);
     allFindings.push(...fileFindings);
   }
 
@@ -727,6 +789,7 @@ export function scanProjectFiles(
     skippedFiles,
     totalLines,
     findings: allFindings,
+    suppressions,
     bySeverity,
     domainDetection,
     brandColors,

@@ -48,7 +48,7 @@ export function BenchmarkView() {
           </h2>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
             Empirically verify rule precision, recall, README domain/brand detection, and multi-file
-            scan throughput in your browser—or run the Python AST benchmark and Node runtime
+            scan throughput in your browser, or run the Python AST benchmark and Node runtime
             verifier in CI.
           </p>
         </div>
@@ -220,7 +220,7 @@ export function BenchmarkView() {
         <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-              CLI Python AST + Multi-Line Benchmark Harness (70 fixtures + throughput)
+              CLI Python AST + Cross-File Taint Benchmark Harness (126 fixtures + 3,000-file graph throughput)
             </div>
             <code className="mt-1 block text-xs font-mono text-slate-600 dark:text-slate-400 overflow-x-auto">
               {BENCHMARK_CLI}

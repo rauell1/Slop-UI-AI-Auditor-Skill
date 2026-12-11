@@ -130,7 +130,7 @@ export const SKILL_FILES: SkillFile[] = [
     role: 'Script',
     language: 'python',
     summary:
-      'Zero-dependency Python 3.8+ CLI with stdlib AST checks, multi-line JS/TS structural analysis, README domain & CSS brand extraction, deep tool detection, --watch, --fail-on & .slopignore.',
+      'Zero-dependency Python 3.8+ CLI with stdlib AST checks, 11-sink cross-file taint tracking, SARIF 2.1.0, --baseline, inline slop-ignore, incremental --watch cache, --jobs N, --fail-on, and .slopignore.',
     content: scanScriptRaw,
     lines: lineCount(scanScriptRaw),
     bytes: byteLength(scanScriptRaw),
@@ -143,7 +143,7 @@ export const SKILL_FILES: SkillFile[] = [
     role: 'Script',
     language: 'python',
     summary:
-      'Zero-dependency evaluation harness measuring Precision, Recall, F1 across 70 must-catch/must-ignore fixtures plus synthetic 500-file throughput benchmarking.',
+      'Zero-dependency evaluation harness measuring Precision, Recall, and F1 across 126 must-catch/must-ignore fixtures plus synthetic 500-file and 3,000-file import-graph throughput benchmarking.',
     content: benchmarkScriptRaw,
     lines: lineCount(benchmarkScriptRaw),
     bytes: byteLength(benchmarkScriptRaw),
