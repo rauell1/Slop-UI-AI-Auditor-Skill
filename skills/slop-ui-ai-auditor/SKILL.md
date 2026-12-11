@@ -93,7 +93,8 @@ a non-empty reason: `// slop-ignore: <rule-id> <reason>` (JS/TS) or
 `# slop-ignore: <rule-id> <reason>` (Python).
 
 The scanner loads its shared line rules and taint sinks from
-`rules/rules.json` and runs Python stdlib AST checks, comment-stripped
+`rules/rules.json` (or `SLOP_RULES_JSON`; when the script is copied on its own it
+falls back to a built-in copy of the same rules and says so on stderr) and runs Python stdlib AST checks, comment-stripped
 multi-line JS/TS checks, and repository-wide request-input tracking across 12
 sink classes: SSRF (`ssrf-user-controlled-url`), path traversal
 (`path-traversal-user-input`), shell commands (`shell-command-interpolation`),

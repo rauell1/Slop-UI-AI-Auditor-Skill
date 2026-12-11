@@ -150,6 +150,16 @@ npm run bench:web
 # Shared rules.json sync check (verifies V8 regex compilation and TS/Python rule parity)
 npx tsx scripts/check-rules-sync.ts
 
+# After editing rules/rules.json, refresh the built-in copy inside scan_slop.py
+python3 scripts/embed_rules.py
+
 # Python unit tests (cross-file taint, audit regressions, rules sync, SARIF, baselines, inline ignore, watch cache, --jobs)
 python3 -m unittest discover -s skills/slop-ui-ai-auditor/tests -v
 ```
+
+`scan_slop.py` reads `rules/rules.json` from the skill folder. If you copy the script on its own, it
+also looks for `rules/rules.json` or `rules.json` beside it, and otherwise uses a built-in copy of the
+rules (it prints a note on stderr, and JSON reports show `"rules_source": "embedded"`). Set
+`SLOP_RULES_JSON=/path/to/rules.json` to use a custom rules file. A rules file that exists but
+cannot be read stops the scan with a clear message rather than being skipped. The unit tests and CI
+fail if the built-in copy differs from `rules/rules.json`; run `python3 scripts/embed_rules.py` to refresh it.
