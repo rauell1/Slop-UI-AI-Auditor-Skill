@@ -117,4 +117,7 @@ npm run lint
 
 # Production build
 npm run build
+
+# Scanner accuracy and throughput benchmark (Python)
+npm run bench
 ```

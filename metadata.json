@@ -2,7 +2,5 @@
   "name": "Slop UI & AI Auditor Skill",
   "description": "Reusable 7-file Agent Skill and interactive workbench for eliminating AI slop, hardening full-stack APIs and security, auditing Performance & SEO, running local multi-file/CI scans, and applying README-first 21st-century UI/UX redesigns.",
   "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
+  "majorCapabilities": []
 }
