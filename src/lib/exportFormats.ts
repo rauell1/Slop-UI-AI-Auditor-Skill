@@ -27,6 +27,8 @@ export interface CliJsonReport {
     suppressed_count: number;
     by_severity: Record<Severity, number>;
     truncated: boolean;
+    total_before_truncation: number;
+    by_rule: Record<string, number>;
   };
   findings: CliFinding[];
   suppressions: { file: string; line: number; rule_id: string; severity: Severity; reason: string }[];
@@ -74,6 +76,10 @@ export function buildJsonReport(
   const cli = sortCliFindings(findings.map(toCliFinding));
   const bySeverity: Record<Severity, number> = { Critical: 0, High: 0, Medium: 0, Low: 0 };
   for (const f of cli) bySeverity[f.severity] += 1;
+  const ruleCounts = new Map<string, number>();
+  for (const f of cli) ruleCounts.set(f.rule_id, (ruleCounts.get(f.rule_id) ?? 0) + 1);
+  const byRule: Record<string, number> = {};
+  for (const [rid, n] of [...ruleCounts].sort((a, b) => b[1] - a[1] || cmp(a[0], b[0]))) byRule[rid] = n;
   return {
     metadata: { root, generator: 'slop-ui-ai-auditor workbench' },
     summary: {
@@ -82,6 +88,8 @@ export function buildJsonReport(
       suppressed_count: suppressions.length,
       by_severity: bySeverity,
       truncated: false,
+      total_before_truncation: cli.length,
+      by_rule: byRule,
     },
     findings: cli,
     suppressions: suppressions.map((s) => ({

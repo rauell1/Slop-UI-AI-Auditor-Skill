@@ -224,6 +224,15 @@ export function extractInlineIgnores(lines: string[], content = ''): Map<number,
  * Scan one file. `precomputedTaint` carries this file's share of a multi-file request-input
  * analysis (see `scanProjectFiles`); without it the file is analyzed on its own.
  */
+/** Mirror of TEST_PATH_RE in scan_slop.py. */
+const TEST_PATH_RE =
+  /(?:^|\/)(?:tests?|__tests__|__mocks__|specs?|docs_src|examples?|fixtures?|testdata)\/|\.(?:spec|test)\.[A-Za-z0-9]+$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go)$/i;
+const TEST_CODE_NOTE = ' [test or example code]';
+
+export function isTestPath(path: string): boolean {
+  return TEST_PATH_RE.test(path.replace(/\\/g, '/'));
+}
+
 export function scanCodeSnippet(
   filename: string,
   code: string,
@@ -486,6 +495,15 @@ export function scanCodeSnippet(
       snippet: (lines[hit.line - 1] ?? '').trim().slice(0, 120),
       trace: hit.trace && hit.trace.length ? hit.trace : undefined,
     });
+  }
+
+  // Test, example and fixture code: lowered to Low, as `scan_slop.py` does without --include-tests.
+  if (isTestPath(filename)) {
+    for (const f of findings) {
+      if (f.message.endsWith(TEST_CODE_NOTE)) continue;
+      f.severity = 'Low';
+      f.message += TEST_CODE_NOTE;
+    }
   }
 
   // Apply inline `// slop-ignore: <rule-id> <reason>` / `# slop-ignore: <rule-id> <reason>` suppressions

@@ -1542,6 +1542,34 @@ export const BENCHMARK_FIXTURES: BenchmarkFixture[] = [
     description: "A raw request value passed to findOne without coercion is still reported",
     content: "export function byName(req: any, res: any) {\n  const filter = req.body.filter;\n  return Dog.findOne(filter).then((d: any) => res.json(d));\n}\n",
   },
+  {
+    id: "test-code-lowered",
+    category: "Request Flows",
+    kind: "must_catch",
+    filename: "tests/proxy.test.ts",
+    expectedRule: "ssrf-user-controlled-url",
+    expectedSeverity: "Low",
+    description: "An SSRF pattern inside a test file is still listed but lowered to Low",
+    content: "export async function handler(req: any, res: any) {\n  const r = await fetch(req.query.url, { signal: AbortSignal.timeout(5000) });\n  res.json(await r.json());\n}\n",
+  },
+  {
+    id: "safe-fake-variable",
+    category: "AI Slop",
+    kind: "must_ignore",
+    filename: "app/users.py",
+    expectedRule: null,
+    description: "A lower-case fake_ variable or function name in code is not user-visible placeholder copy and must be ignored",
+    content: "fake_users_db = {\"alice\": {\"name\": \"Alice\"}}\n\n\ndef fake_hash(password: str) -> str:\n    return \"hashed\" + password\n",
+  },
+  {
+    id: "slop-fake-constant",
+    category: "AI Slop",
+    kind: "must_catch",
+    filename: "src/data.ts",
+    expectedRule: "placeholder-copy",
+    description: "An upper-case FAKE_ constant shipped as data is still placeholder copy",
+    content: "export const FAKE_USERS = [{ name: 'Jane Doe' }];\n",
+  },
 ];
 
 export function runClientBenchmark(scaleFiles = 500): BenchmarkSummary {

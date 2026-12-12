@@ -40,7 +40,6 @@
     "committed-env-file": 1,
     "html-missing-meta-description": 1,
     "html-missing-viewport": 1,
-    "placeholder-copy": 2,
     "render-blocking-script": 1,
     "todo-stub": 26,
     "type-escape-hatch": 92

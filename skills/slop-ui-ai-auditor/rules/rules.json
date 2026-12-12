@@ -247,8 +247,8 @@
       "category": "AI Slop",
       "message": "Placeholder or mock artifact detected; verify it is not wired into production UI/logic",
       "remediation": "Replace mock fixtures with real data wiring and explicit empty/error states.",
-      "pattern": "(?:\\blorem\\s+ipsum\\b|\\bcoming\\s+soon\\b|\\b(?:MOCK|DUMMY|FAKE)_[A-Z0-9_]+\\b|placeholder\\.com|via\\.placeholder\\.com)",
-      "flags": "i",
+      "pattern": "(?:\\b[Ll]orem\\s+[Ii]psum\\b|\\b[Cc]oming\\s+[Ss]oon\\b|\\b(?:MOCK|DUMMY|FAKE)_[A-Z0-9_]+\\b|[Pp]laceholder\\.com)",
+      "flags": "",
       "hints": ["lorem", "coming soon", "mock_", "dummy_", "fake_", "placeholder.com"],
       "hints_ignore_case": true
     },

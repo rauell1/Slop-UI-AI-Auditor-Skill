@@ -1633,6 +1633,34 @@ FIXTURES: List[FixtureCase] = [
         content='def report(cursor, column):\n    cursor.execute("SELECT * FROM sales WHERE region = \'%s\'" % column)\n',
         description='SQL built with % from an unquoted value is still reported',
     ),
+    FixtureCase(
+        case_id='test-code-lowered',
+        category='Request Flows',
+        kind='must_catch',
+        filename='tests/proxy.test.ts',
+        expected_rule='ssrf-user-controlled-url',
+        expected_severity='Low',
+        content='export async function handler(req: any, res: any) {\n  const r = await fetch(req.query.url, { signal: AbortSignal.timeout(5000) });\n  res.json(await r.json());\n}\n',
+        description='An SSRF pattern inside a test file is still listed but lowered to Low',
+    ),
+    FixtureCase(
+        case_id='safe-fake-variable',
+        category='AI Slop',
+        kind='must_ignore',
+        filename='app/users.py',
+        expected_rule=None,
+        content='fake_users_db = {"alice": {"name": "Alice"}}\n\n\ndef fake_hash(password: str) -> str:\n    return "hashed" + password\n',
+        description='A lower-case fake_ variable or function name in code is not user-visible placeholder copy and must be ignored',
+    ),
+    FixtureCase(
+        case_id='slop-fake-constant',
+        category='AI Slop',
+        kind='must_catch',
+        filename='src/data.ts',
+        expected_rule='placeholder-copy',
+        content="export const FAKE_USERS = [{ name: 'Jane Doe' }];\n",
+        description='An upper-case FAKE_ constant shipped as data is still placeholder copy',
+    ),
 ]
 
 
