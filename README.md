@@ -166,7 +166,7 @@ jobs:
 | `path` | `.` | Folder to scan |
 | `fail-on` | `high` | Fail when a finding meets or exceeds this severity (`none`, `critical`, `high`, `medium`, `low`) |
 | `baseline` | none | Baseline JSON from `--write-baseline`; its findings are not reported |
-| `changed-since` | pull request base SHA | Only report findings in files changed since this ref |
+| `changed-since` | pull request base SHA | Only report findings in files changed since this ref; `none` reports findings in every file |
 | `upload-sarif` | `true` | Upload `slop.sarif` to code scanning (needs `security-events: write`) |
 
 The action also outputs `sarif-file` and `exit-code`. `.github/workflows/self-test.yml` runs it against `tests/action-fixture/` on every pull request.

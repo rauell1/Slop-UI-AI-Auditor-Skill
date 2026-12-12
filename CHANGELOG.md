@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format follows
 - The release workflow only runs for full version tags (`v1.2.3`), and after publishing it
   moves the floating major tag (`v1`) to the same commit, so `@v1` users get each release
   without a manual tag push.
+- The action accepts `changed-since: none` to report findings in every file, and the
+  self-test uses it so it no longer depends on the PR touching the fixture.
 - README: release badge, Quick Start from the release ZIP, a language coverage table with
   known limits, and new About and topics text.
 - Removed the last em and en dashes from the reference playbooks and the domain blueprint view.
