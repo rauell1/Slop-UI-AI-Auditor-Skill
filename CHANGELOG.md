@@ -7,6 +7,29 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Same-function request-input taint for Go, PHP, Ruby, Java and Kotlin, driven by a new
+  `lang_taint` section in rules.json and implemented in both engines (src/lib/langTaint.ts).
+  20 new fixtures, and govwa joins the pinned corpus.
+- Class-based views: Django `self.request` and `self.kwargs`, and Flask `view_args`, count
+  as request input. Class fields are now scoped per class instead of per file.
+- `--include-tests`: findings in test, fixture and example paths are lowered to low severity
+  and tagged by default; the flag keeps their full severity.
+- Truncated reports state how many findings were cut, the `--max-findings` value that shows
+  them all, and per-rule counts (`total_before_truncation` and `by_rule` in JSON).
+- Paired safe fixtures for every rule, so docs/RULES.md has no rule without a safe twin.
+- The web workbench header `.json` export now uses the CLI report format, and the workbench
+  notes when most scanned files are in languages with partial coverage.
+
+### Fixed
+
+- False positives found in fastapi, django and nest: `.eval()` methods (mathjs.eval is still
+  caught), SQLAlchemy and Django `session.delete`, unary plus casts, and SQL built only
+  from quoted identifiers, numbers or placeholder lists.
+- `dangerous-html` skips values passed through DOMPurify, sanitize-html or filterXSS.
+- `placeholder-copy` is case sensitive, so names like `fake_init_db` no longer match.
+
 ### Changed
 
 - The release workflow only runs for full version tags (`v1.2.3`), and after publishing it

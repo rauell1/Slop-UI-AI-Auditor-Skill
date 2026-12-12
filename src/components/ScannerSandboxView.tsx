@@ -36,6 +36,7 @@ import { triggerDownload } from '../lib/zip';
 import { GitHubRepoInputPanel } from './GitHubRepoPanel';
 import { LocalFolderWatchPanel } from './LocalFolderWatchPanel';
 import { ScanToolbar } from './ScanToolbar';
+import { buildJsonReport } from '../lib/exportFormats';
 import {
   ScanFindingsPanel,
   type ScannerViewMode,
@@ -157,6 +158,13 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
     if (mode === 'github') return githubResult?.files ?? [];
     return [];
   }, [mode, uploadedFiles, githubResult]);
+
+  // Go, PHP, Ruby, Java and Kotlin get same-function taint only (no cross-file flows), so say so when they dominate.
+  const otherLanguageShare = useMemo(() => {
+    const code = activeSourceFiles.filter((f) => /\.(?:go|php|rb|java|kt|ts|tsx|js|jsx|mjs|cjs|py|vue|svelte)$/i.test(f.path));
+    if (!code.length) return 0;
+    return code.filter((f) => /\.(?:go|php|rb|java|kt)$/i.test(f.path)).length / code.length;
+  }, [activeSourceFiles]);
 
   const inspectedSource = useMemo(() => {
     if (!inspectedLocation || mode === 'snippet') return null;
@@ -445,14 +453,15 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
       );
       return;
     }
-    const payload =
-      mode === 'github' && githubReport
-        ? { repository: githubResult?.repo, report: githubReport }
-        : mode === 'folder' && multiFileReport
-          ? multiFileReport
-          : { filename, counts, findings: snippetFindings };
+    // Same shape as `scan_slop.py --format json` (and the toolbar JSON export), so every JSON download matches the CLI.
+    const payload = buildJsonReport(
+      baselineFiltered,
+      activeSuppressions,
+      mode === 'snippet' ? 1 : (activeMultiReport?.scannedFiles ?? 0),
+      mode === 'github' && githubResult ? githubResult.repo.fullName : 'browser-upload',
+    );
     triggerDownload(
-      new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
+      new Blob([`${JSON.stringify(payload, null, 2)}\n`], { type: 'application/json' }),
       'slop-audit-report.json',
     );
   };
@@ -779,20 +788,28 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
             void handleScanGitHub('pmndrs/zustand');
           }}
           toolbar={
-            <ScanToolbar
-              findings={baselineFiltered}
-              allFindings={activeFindings}
-              suppressions={activeSuppressions}
-              filesScanned={mode === 'snippet' ? 1 : (activeMultiReport?.scannedFiles ?? 0)}
-              scanning={activeScan?.scanning ?? false}
-              progress={activeScan?.progress ?? null}
-              cancelled={activeScan?.cancelled ?? false}
-              onCancel={activeScan?.cancel}
-              baselineName={baseline?.name ?? null}
-              baselineHidden={activeFindings.length - baselineFiltered.length}
-              onLoadBaseline={(fps, name) => setBaseline({ fps, name })}
-              onClearBaseline={() => setBaseline(null)}
-            />
+            <>
+              {otherLanguageShare >= 0.5 && (
+                <p className="px-5 py-2 border-b border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
+                  Most of this code is Go, PHP, Ruby, Java or Kotlin. For these languages the scanner follows request
+                  input within one function only, not across files, so review helpers and services by hand.
+                </p>
+              )}
+              <ScanToolbar
+                findings={baselineFiltered}
+                allFindings={activeFindings}
+                suppressions={activeSuppressions}
+                filesScanned={mode === 'snippet' ? 1 : (activeMultiReport?.scannedFiles ?? 0)}
+                scanning={activeScan?.scanning ?? false}
+                progress={activeScan?.progress ?? null}
+                cancelled={activeScan?.cancelled ?? false}
+                onCancel={activeScan?.cancel}
+                baselineName={baseline?.name ?? null}
+                baselineHidden={activeFindings.length - baselineFiltered.length}
+                onLoadBaseline={(fps, name) => setBaseline({ fps, name })}
+                onClearBaseline={() => setBaseline(null)}
+              />
+            </>
           }
         />
       </div>

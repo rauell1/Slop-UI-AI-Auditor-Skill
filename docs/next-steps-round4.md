@@ -83,3 +83,18 @@ DEFINITION OF DONE
 AFTER MERGING (done by the repository owner, not the agent)
 - To release: tag the merge commit (for example `git tag -a v1.2.0 -m "v1.2.0" <sha>`, then `git push origin v1.2.0`). The release workflow publishes the ZIP and moves `v1` automatically.
 - Set the GitHub About description and topics once, with the `gh repo edit` command at the top of README.md or the gear icon next to About.
+
+## Status after round 4
+
+Done in round 4: tasks 1 to 7 above, except the Django speed part of task 1.
+
+Still open for round 5:
+
+1. Django speed. A profile shows about 60 percent of the 50 second scan is spent building
+   function summaries for every function up front (77,845 summarize calls). Build them
+   lazily, only for functions that a tainted call actually reaches, in both scan_slop.py
+   and src/lib/requestTaint.ts, then confirm parity and the corpus snapshot are unchanged.
+2. Cross-function and cross-file taint for Go, PHP, Ruby, Java and Kotlin. The govwa SQL
+   injection helper is missed today because the input passes through a separate function.
+3. Language-specific remediation text. Findings from the new languages reuse the
+   JavaScript sink messages, so a Go SQL finding still suggests JavaScript fixes.

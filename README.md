@@ -31,9 +31,10 @@ The AI review workflow in `SKILL.md` and the `references/` playbooks work on any
 | **Python** (Flask, Django, FastAPI) | Full: AST rules plus the same taint engine |
 | **Vue and Svelte single-file components** | `<script>` blocks get full JS taint, templates get the XSS sink check |
 | **HTML, CSS, Markdown, config files** | SEO, viewport, placeholder copy, secrets, wildcard CORS and other line rules |
-| **Go, Java, Kotlin, PHP, Ruby, C#, Rust** | Generic line rules only (secrets, TODO stubs, placeholder copy). No taint tracking and no language-specific sinks yet |
+| **Go, PHP, Ruby, Java, Kotlin** | Line rules plus same-function request-input taint into SQL, command, file path, redirect, SSRF and XSS sinks |
+| **C#, Rust** | Generic line rules only (secrets, TODO stubs, placeholder copy) |
 
-Known limits: the taint engine is pattern and line based rather than a full parser, so a callback body that spans many lines loses taint after its first statement, and class fields are tracked per file rather than per class. Library and framework source code (as opposed to applications) produces more findings that need review, and test or documentation folders should be listed in `.slopignore`. See [docs/RULES.md](docs/RULES.md) for every rule.
+Known limits: the taint engine is pattern and line based rather than a full parser. Taint in Go, PHP, Ruby, Java and Kotlin stays inside one function, so input passed to a helper in another function or file is not followed. Findings in test, fixture and example folders are lowered to low severity unless you pass `--include-tests`. Large Python monorepos such as Django take close to a minute to scan. See [docs/RULES.md](docs/RULES.md) for every rule.
 
 ---
 
@@ -65,7 +66,7 @@ skills/slop-ui-ai-auditor/
 │   └── rules.json                          # Single source of truth for line rules and JS/Python taint sinks
 └── scripts/
     ├── scan_slop.py                        # Zero-dep Python 3.8+ AST, multi-line & cross-file taint pre-scanner (SARIF/baseline/watch/jobs)
-    ├── benchmark_scanner.py                # Automated Precision/Recall/F1 suite (156 fixtures) + 3,000-file graph throughput benchmark
+    ├── benchmark_scanner.py                # Automated Precision/Recall/F1 suite (195 fixtures) + 3,000-file graph throughput benchmark
     └── verify_runtime.mjs                  # Zero-dep Node 18+ HTTP header, SEO, TTFB & optional Playwright verifier
 ```
 
@@ -77,7 +78,7 @@ skills/slop-ui-ai-auditor/
 - **Domain Blueprints & README Auto-Detector:** Paste or upload a project's `README.md` to automatically detect the matching industry blueprint, extract existing CSS brand colors, inspect typography/palette/UX structures, and send presets straight to the Prompt Builder.
 - **4-Domain Interactive Audit Checklist:** Searchable, filterable checklists parsed directly from the reference playbooks (`Security & APIs`, `21st-C UI/UX`, `Performance & SEO`, `AI & Slop`) with local progress persistence and Markdown sign-off export.
 - **Real-Time Security, SEO & Slop Scanner:** Audit single snippets, connect a local project folder with **Live Folder Watch** (auto-re-scans whenever you save files in your editor), or paste any **public GitHub repository URL** to scan live metadata (including missing GitHub About/Topics checks), inspect clickable cross-file taint traces (`source` -> `call` -> `return` -> `sink`) with jump-to-line viewing, review inline `slop-ignore` suppressions, auto-detect industry/brand tokens, and export `.md` or `.json` reports. Scanning runs in a Web Worker with per-batch progress and a Cancel button, so a 3,000-file folder never freezes the page. The findings panel exports **JSON**, **SARIF 2.1.0** and a **baseline** in exactly the formats `scan_slop.py` writes (checked in CI by `scripts/export-parity.ts`), and **Load baseline** hides findings already listed in a CLI or browser baseline file.
-- **Benchmarks & Eval Suite:** Run live Precision, Recall, F1 (148 browser fixtures / 156 Python fixtures), and synthetic throughput benchmarks in the browser or via CLI (`benchmark_scanner.py`), and verify live web apps with `verify_runtime.mjs`.
+- **Benchmarks & Eval Suite:** Run live Precision, Recall, F1 (184 browser fixtures / 195 Python fixtures), and synthetic throughput benchmarks in the browser or via CLI (`benchmark_scanner.py`), and verify live web apps with `verify_runtime.mjs`.
 - **Prompt Builder & GitHub Actions CI Generator:** Generate tailored prompts for any stack/domain and copy ready-to-use GitHub Actions PR workflows (`--fail-on high|critical`, SARIF upload) plus `.slopignore` configs.
 - **Light & Dark Theme Support:** Built-in appearance switcher with full contrast parity across every view.
 
@@ -122,10 +123,13 @@ python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --format markdown --fai
 # (taint analysis still reads the whole repository, so a new call into an unchanged helper is reported)
 python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --changed-since origin/main --fail-on high
 
+# Keep full severity for findings in tests and examples
+python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --include-tests
+
 # Real-time watch mode (incremental per-file & reverse-importer cache with +new / -resolved deltas)
 python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --watch --interval 2
 
-# Automated Precision / Recall / F1 suite (156 fixtures) & 3,000-file import graph benchmark
+# Automated Precision / Recall / F1 suite (195 fixtures) & 3,000-file import graph benchmark
 python3 skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py --scale-files 500
 
 # Live runtime verification (HTTP security headers, SEO, TTFB, optional Playwright overflow)
@@ -208,10 +212,10 @@ npm run lint
 # Production build
 npm run build
 
-# Scanner accuracy and throughput benchmark (Python: 156 fixtures)
+# Scanner accuracy and throughput benchmark (Python: 195 fixtures)
 npm run bench
 
-# Browser scanner benchmark (TypeScript: 148 fixtures)
+# Browser scanner benchmark (TypeScript: 184 fixtures)
 npm run bench:web
 
 # Shared rules.json sync check (verifies V8 regex compilation and TS/Python rule parity)
