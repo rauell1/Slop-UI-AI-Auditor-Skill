@@ -146,7 +146,7 @@ export const SKILL_FILES_META: SkillFileMeta[] = [
     role: 'Script',
     language: 'python',
     summary:
-      'Zero-dependency evaluation harness measuring Precision, Recall, and F1 across 133 must-catch/must-ignore fixtures plus synthetic 500-file and 3,000-file import-graph throughput benchmarking.',
+      'Zero-dependency evaluation harness measuring Precision, Recall, and F1 across 156 must-catch/must-ignore fixtures plus synthetic 500-file and 3,000-file import-graph throughput benchmarking.',
     lines: 1635,
     bytes: 80583,
   },

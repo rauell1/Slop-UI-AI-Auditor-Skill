@@ -41,7 +41,7 @@ skills/slop-ui-ai-auditor/
 │   └── rules.json                          # Single source of truth for line rules and JS/Python taint sinks
 └── scripts/
     ├── scan_slop.py                        # Zero-dep Python 3.8+ AST, multi-line & cross-file taint pre-scanner (SARIF/baseline/watch/jobs)
-    ├── benchmark_scanner.py                # Automated Precision/Recall/F1 suite (133 fixtures) + 3,000-file graph throughput benchmark
+    ├── benchmark_scanner.py                # Automated Precision/Recall/F1 suite (156 fixtures) + 3,000-file graph throughput benchmark
     └── verify_runtime.mjs                  # Zero-dep Node 18+ HTTP header, SEO, TTFB & optional Playwright verifier
 ```
 
@@ -53,7 +53,7 @@ skills/slop-ui-ai-auditor/
 - **Domain Blueprints & README Auto-Detector:** Paste or upload a project's `README.md` to automatically detect the matching industry blueprint, extract existing CSS brand colors, inspect typography/palette/UX structures, and send presets straight to the Prompt Builder.
 - **4-Domain Interactive Audit Checklist:** Searchable, filterable checklists parsed directly from the reference playbooks (`Security & APIs`, `21st-C UI/UX`, `Performance & SEO`, `AI & Slop`) with local progress persistence and Markdown sign-off export.
 - **Real-Time Security, SEO & Slop Scanner:** Audit single snippets, connect a local project folder with **Live Folder Watch** (auto-re-scans whenever you save files in your editor), or paste any **public GitHub repository URL** to scan live metadata (including missing GitHub About/Topics checks), inspect clickable cross-file taint traces (`source` -> `call` -> `return` -> `sink`) with jump-to-line viewing, review inline `slop-ignore` suppressions, auto-detect industry/brand tokens, and export `.md` or `.json` reports. Scanning runs in a Web Worker with per-batch progress and a Cancel button, so a 3,000-file folder never freezes the page. The findings panel exports **JSON**, **SARIF 2.1.0** and a **baseline** in exactly the formats `scan_slop.py` writes (checked in CI by `scripts/export-parity.ts`), and **Load baseline** hides findings already listed in a CLI or browser baseline file.
-- **Benchmarks & Eval Suite:** Run live Precision, Recall, F1 (125 browser fixtures / 133 Python fixtures), and synthetic throughput benchmarks in the browser or via CLI (`benchmark_scanner.py`), and verify live web apps with `verify_runtime.mjs`.
+- **Benchmarks & Eval Suite:** Run live Precision, Recall, F1 (148 browser fixtures / 156 Python fixtures), and synthetic throughput benchmarks in the browser or via CLI (`benchmark_scanner.py`), and verify live web apps with `verify_runtime.mjs`.
 - **Prompt Builder & GitHub Actions CI Generator:** Generate tailored prompts for any stack/domain and copy ready-to-use GitHub Actions PR workflows (`--fail-on high|critical`, SARIF upload) plus `.slopignore` configs.
 - **Light & Dark Theme Support:** Built-in appearance switcher with full contrast parity across every view.
 
@@ -101,7 +101,7 @@ python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --changed-since origin/
 # Real-time watch mode (incremental per-file & reverse-importer cache with +new / -resolved deltas)
 python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --watch --interval 2
 
-# Automated Precision / Recall / F1 suite (133 fixtures) & 3,000-file import graph benchmark
+# Automated Precision / Recall / F1 suite (156 fixtures) & 3,000-file import graph benchmark
 python3 skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py --scale-files 500
 
 # Live runtime verification (HTTP security headers, SEO, TTFB, optional Playwright overflow)
@@ -184,10 +184,10 @@ npm run lint
 # Production build
 npm run build
 
-# Scanner accuracy and throughput benchmark (Python: 133 fixtures)
+# Scanner accuracy and throughput benchmark (Python: 156 fixtures)
 npm run bench
 
-# Browser scanner benchmark (TypeScript: 125 fixtures)
+# Browser scanner benchmark (TypeScript: 148 fixtures)
 npm run bench:web
 
 # Shared rules.json sync check (verifies V8 regex compilation and TS/Python rule parity)
@@ -196,7 +196,7 @@ npx tsx scripts/check-rules-sync.ts
 # After editing rules/rules.json, refresh the built-in copy inside scan_slop.py
 python3 scripts/embed_rules.py
 
-# Python unit tests (cross-file taint, audit regressions, rules sync, SARIF, baselines, inline ignore, watch cache, --jobs)
+# Python unit tests (cross-file taint, audit regressions, rules sync, SARIF, baselines, inline ignore, watch cache, --jobs, --changed-since, --version)
 python3 -m unittest discover -s skills/slop-ui-ai-auditor/tests -v
 
 # Browser exports (JSON, SARIF, baseline) must equal the CLI output for every fixture
