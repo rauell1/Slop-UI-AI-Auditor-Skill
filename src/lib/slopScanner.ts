@@ -25,6 +25,7 @@ export interface InlineSuppression {
   file: string;
   line: number;
   ruleId: string;
+  severity?: Severity;
   reason: string;
 }
 
@@ -308,7 +309,7 @@ export function scanCodeSnippet(
         category: 'Performance & SEO',
         ruleId: 'html-missing-meta-description',
         line: 1,
-        message: 'HTML entry document is missing `<meta name="description">` for SEO and link previews',
+        message: 'HTML document is missing `<meta name="description">` for search/social previews',
         remediation: 'Add a concise page-specific `<meta name="description" content="...">` inside `<head>`.',
         snippet: '<head>',
       });
@@ -341,7 +342,7 @@ export function scanCodeSnippet(
         category: 'AI Integration',
         ruleId: 'fetch-without-timeout',
         line: Math.max(1, firstFetchLine),
-        message: 'File calls `fetch()` without a visible timeout or AbortSignal',
+        message: 'File uses `fetch()` with no visible timeout or AbortSignal; verify request cancellation',
         remediation: 'Attach `AbortSignal.timeout(...)` or an `AbortController` cleaned up on unmount/cancellation.',
         snippet: (lines[Math.max(0, firstFetchLine - 1)] ?? '').trim().slice(0, 120),
       });
@@ -368,7 +369,7 @@ export function scanCodeSnippet(
       category: 'AI Integration',
       ruleId: 'ai-missing-token-cap',
       line: Math.max(1, firstAiLine),
-      message: 'AI model call has no visible output token cap (`maxOutputTokens`/`max_tokens`)',
+      message: 'AI model call has no visible output token cap (`maxOutputTokens`/`max_tokens`); add cost guardrails',
       remediation: 'Set explicit output token limits, input length caps, and per-user rate limits to prevent cost abuse.',
       snippet: (lines[Math.max(0, firstAiLine - 1)] ?? '').trim().slice(0, 120),
     });
@@ -391,7 +392,7 @@ export function scanCodeSnippet(
         category: 'AI Slop',
         ruleId: 'multiline-silent-catch',
         line: lineNo,
-        message: 'Multi-line empty `catch` block silently swallows failures',
+        message: 'Multi-line empty `catch` block silently swallows failures; log, recover, or rethrow',
         remediation: 'Log structured diagnostics, surface user-facing recovery, or rethrow the error.',
         snippet: (lines[lineNo - 1] ?? 'catch { }').trim().slice(0, 120),
       });
@@ -407,7 +408,7 @@ export function scanCodeSnippet(
         category: 'AI Slop',
         ruleId: 'multiline-noop-handler',
         line: lineNo,
-        message: 'Multi-line no-op JSX event handler detected',
+        message: 'Multi-line no-op JSX event handler; wire real behavior or remove dead control',
         remediation: 'Wire real application behavior or remove the non-functional control.',
         snippet: (lines[lineNo - 1] ?? 'onClick={() => {}}').trim().slice(0, 120),
       });
@@ -495,7 +496,7 @@ export function scanCodeSnippet(
       const reason =
         inlineIgnores.get(f.line)?.get(f.ruleId) ?? inlineIgnores.get(f.line - 1)?.get(f.ruleId);
       if (reason) {
-        outSuppressions?.push({ file: filename, line: f.line, ruleId: f.ruleId, reason });
+        outSuppressions?.push({ file: filename, line: f.line, ruleId: f.ruleId, severity: f.severity, reason });
         findings.splice(k, 1);
       }
     }
@@ -507,9 +508,16 @@ export function scanCodeSnippet(
   });
 }
 
+export interface ScanProgress {
+  phase: 'taint' | 'files';
+  done: number;
+  total: number;
+}
+
 export function scanProjectFiles(
   files: UploadedSourceFile[],
   skippedFiles = 0,
+  onProgress?: (progress: ScanProgress) => void,
 ): MultiFileScanReport {
   const allFindings: ScanFinding[] = [];
   const suppressions: InlineSuppression[] = [];
@@ -519,6 +527,7 @@ export function scanProjectFiles(
 
   // Request input is tracked across the whole upload, so a helper in one file can be reported
   // for request input passed to it from another.
+  onProgress?.({ phase: 'taint', done: 0, total: files.length });
   const repoTaint = analyzeRepositoryTaint(files.map((f) => ({ path: f.path, content: f.content })));
   const taintByFile = new Map<string, TaintAnalysis>();
   for (const file of files) {
@@ -529,7 +538,10 @@ export function scanProjectFiles(
     });
   }
 
+  let done = 0;
   for (const file of files) {
+    done += 1;
+    if (onProgress && (done % 100 === 0 || done === files.length)) onProgress({ phase: 'files', done, total: files.length });
     totalLines += file.content.split('\n').length;
     const lowerPath = file.path.toLowerCase();
     const ext = getExtension(file.path);

@@ -23,8 +23,6 @@ import {
 import {
   formatMultiFileMarkdownReport,
   SAMPLE_FIXTURES,
-  scanCodeSnippet,
-  scanProjectFiles,
   shouldScanUploadedPath,
   type InlineSuppression,
   type MultiFileScanReport,
@@ -32,9 +30,12 @@ import {
   type Severity,
   type UploadedSourceFile,
 } from '../lib/slopScanner';
+import { fingerprintFindings } from '../lib/exportFormats';
+import { useProjectScan, useSnippetScan } from '../lib/useScanWorker';
 import { triggerDownload } from '../lib/zip';
 import { GitHubRepoInputPanel } from './GitHubRepoPanel';
 import { LocalFolderWatchPanel } from './LocalFolderWatchPanel';
+import { ScanToolbar } from './ScanToolbar';
 import {
   ScanFindingsPanel,
   type ScannerViewMode,
@@ -134,21 +135,13 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
     };
   }, [watchHandle, isWatching, syncWatchedFolder]);
 
-  const { snippetFindings, snippetSuppressions } = useMemo(() => {
-    const outSuppressions: InlineSuppression[] = [];
-    const findings = scanCodeSnippet(filename, code, undefined, outSuppressions);
-    return { snippetFindings: findings, snippetSuppressions: outSuppressions };
-  }, [filename, code]);
-
-  const multiFileReport: MultiFileScanReport | null = useMemo(() => {
-    if (uploadedFiles.length === 0) return null;
-    return scanProjectFiles(uploadedFiles, skippedCount);
-  }, [uploadedFiles, skippedCount]);
-
-  const githubReport: MultiFileScanReport | null = useMemo(() => {
-    if (!githubResult || githubResult.files.length === 0) return null;
-    return scanProjectFiles(githubResult.files, githubResult.repo.skippedFiles);
-  }, [githubResult]);
+  // All scanning runs in Web Workers so large folders never block the UI.
+  const { findings: snippetFindings, suppressions: snippetSuppressions } = useSnippetScan(filename, code);
+  const folderScan = useProjectScan(uploadedFiles, skippedCount);
+  const githubScan = useProjectScan(githubResult?.files ?? null, githubResult?.repo.skippedFiles ?? 0);
+  const multiFileReport: MultiFileScanReport | null = folderScan.report;
+  const githubReport: MultiFileScanReport | null = githubScan.report;
+  const activeScan = mode === 'folder' ? folderScan : mode === 'github' ? githubScan : null;
 
   const activeMultiReport =
     mode === 'folder' ? multiFileReport : mode === 'github' ? githubReport : null;
@@ -202,16 +195,38 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
     [mode, code],
   );
 
+  // A loaded baseline (from the CLI's --write-baseline or "Download baseline") hides known findings.
+  const [baseline, setBaseline] = useState<{ fps: Set<string>; name: string } | null>(null);
+  const [fingerprints, setFingerprints] = useState<Map<string, string> | null>(null);
+  useEffect(() => {
+    if (!baseline) {
+      setFingerprints(null);
+      return undefined;
+    }
+    let live = true;
+    void fingerprintFindings(activeFindings).then((fps) => {
+      if (live) setFingerprints(fps);
+    });
+    return () => {
+      live = false;
+    };
+  }, [baseline, activeFindings]);
+
+  const baselineFiltered = useMemo(() => {
+    if (!baseline || !fingerprints) return activeFindings;
+    return activeFindings.filter((f) => !baseline.fps.has(fingerprints.get(f.id) ?? ''));
+  }, [activeFindings, baseline, fingerprints]);
+
   const filteredFindings = useMemo(() => {
-    if (severityFilter === 'All') return activeFindings;
-    return activeFindings.filter((f) => f.severity === severityFilter);
-  }, [activeFindings, severityFilter]);
+    if (severityFilter === 'All') return baselineFiltered;
+    return baselineFiltered.filter((f) => f.severity === severityFilter);
+  }, [baselineFiltered, severityFilter]);
 
   const counts = useMemo(() => {
     const acc: Record<Severity, number> = { Critical: 0, High: 0, Medium: 0, Low: 0 };
-    for (const f of activeFindings) acc[f.severity] += 1;
+    for (const f of baselineFiltered) acc[f.severity] += 1;
     return acc;
-  }, [activeFindings]);
+  }, [baselineFiltered]);
 
   const handleLoadFixture = (fixtureId: string) => {
     const fixture = SAMPLE_FIXTURES.find((f) => f.id === fixtureId);
@@ -749,7 +764,7 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
           mode={mode}
           isEmptyInput={isEmptyInput}
           isGitHubLoading={githubLoading}
-          activeFindings={activeFindings}
+          activeFindings={baselineFiltered}
           filteredFindings={filteredFindings}
           suppressions={activeSuppressions}
           counts={counts}
@@ -763,6 +778,22 @@ export function ScannerSandboxView({ onApplyDetectedDomain }: ScannerSandboxView
             setGithubInput('pmndrs/zustand');
             void handleScanGitHub('pmndrs/zustand');
           }}
+          toolbar={
+            <ScanToolbar
+              findings={baselineFiltered}
+              allFindings={activeFindings}
+              suppressions={activeSuppressions}
+              filesScanned={mode === 'snippet' ? 1 : (activeMultiReport?.scannedFiles ?? 0)}
+              scanning={activeScan?.scanning ?? false}
+              progress={activeScan?.progress ?? null}
+              cancelled={activeScan?.cancelled ?? false}
+              onCancel={activeScan?.cancel}
+              baselineName={baseline?.name ?? null}
+              baselineHidden={activeFindings.length - baselineFiltered.length}
+              onLoadBaseline={(fps, name) => setBaseline({ fps, name })}
+              onClearBaseline={() => setBaseline(null)}
+            />
+          }
         />
       </div>
     </div>

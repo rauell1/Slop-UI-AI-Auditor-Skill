@@ -59,3 +59,5 @@ jobs:
       - run: python3 skills/slop-ui-ai-auditor/tests/parity_dump.py > /tmp/parity_py.txt
       - run: npx tsx scripts/parity.ts > /tmp/parity_ts.txt
       - run: diff -u /tmp/parity_py.txt /tmp/parity_ts.txt
+      - name: Browser exports (JSON, SARIF, baseline) match the CLI
+        run: npx tsx scripts/export-parity.ts
