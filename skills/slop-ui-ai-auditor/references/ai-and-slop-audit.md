@@ -107,7 +107,7 @@ When auditing or repairing a defect, verify the blast radius across the repo.
 
 ### 3.2 Caller Graph & Test Integrity
 - [ ] **Verify every caller after signature changes:** Search the entire repo
-  for every symbol whose parameters, return type, or side effects change—
+  for every symbol whose parameters, return type, or side effects change:
   including worker entrypoints, background jobs, CLI scripts, and test fixtures.
 - [ ] **Detect weakened or tautological tests:** Flag tests that assert `true`,
   skip failing assertions (`it.skip`, `@pytest.mark.skip`), mock away the exact

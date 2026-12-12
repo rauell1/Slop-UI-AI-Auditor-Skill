@@ -19,7 +19,7 @@ inputs:
     required: false
     default: ''
   changed-since:
-    description: Only report findings in files changed since this git ref. Defaults to the pull request base SHA on pull_request events.
+    description: Only report findings in files changed since this git ref. Defaults to the pull request base SHA on pull_request events. Set it to none to report findings in every file.
     required: false
     default: ''
   upload-sarif:
@@ -54,6 +54,7 @@ runs:
         set +e
         args=("$SCAN_PATH" --format sarif --output slop.sarif --fail-on "$FAIL_ON")
         if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
+        if [ "$CHANGED_SINCE" = "none" ]; then CHANGED_SINCE=""; fi
         if [ -n "$CHANGED_SINCE" ]; then
           if [ "$(git -C "$SCAN_PATH" rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
             git -C "$SCAN_PATH" fetch --quiet --no-tags --unshallow origin || true

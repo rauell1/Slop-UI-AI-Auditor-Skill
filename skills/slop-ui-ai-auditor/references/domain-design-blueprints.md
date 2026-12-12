@@ -2,7 +2,7 @@
 
 Use this reference during **Phase 1** and **Phase 4** of `slop-ui-ai-auditor`
 before making visual or layout changes to any frontend or mobile project. Never
-force one generic aesthetic onto every repository—read the project context first
+force one generic aesthetic onto every repository: read the project context first
 and tailor the 21st-century design system to the real industry and audience.
 
 ---
@@ -23,7 +23,7 @@ Brief** by reading:
 - **If existing brand assets or palette tokens exist:** Preserve the logo,
   brand voice, and primary brand colors. Harmonize them into a disciplined
   60-30-10 system (calm neutral canvas, restrained structural surfaces, focused
-  brand accent) with WCAG AA contrast—never erase an established identity.
+  brand accent) with WCAG AA contrast, never erase an established identity.
 - **If no brand palette exists (default template, unstyled scaffold, or clashing
   AI colors):** Synthesize a cohesive, domain-native palette and 2+1 typography
   pairing using the matching industry blueprint below.
@@ -47,7 +47,7 @@ Brief** by reading:
     **Find a Doctor / Department**, **Patient Portal**, and unobtrusive **Urgent
     Care / Emergency Info**.
   - Scannable clinician/department cards with plain credentials, availability,
-    and location—never cluttered badge soup.
+    and location, never cluttered badge soup.
   - Calm, forgiving multi-step intake and booking forms with clear labels,
     large touch targets (`>= 44px`), and explicit privacy reassurance.
 - **Anti-Patterns to Eliminate:** Dark neon cyberpunk themes, playful startup
@@ -73,7 +73,7 @@ Brief** by reading:
     proof, or interactive product previews immediately adjacent to headline
     claims.
   - Single-row top navigation with one clear primary CTA (`Book a Demo` or
-    `Start Free`)—never competing equal-weight buttons.
+    `Start Free`), never competing equal-weight buttons.
   - Transparent pricing tables comparing concrete limits/deliverables rather
     than vague buzzwords; SaaS workspaces with clean sidebar/top-bar framing and
     complete loading/empty/error states.
@@ -121,7 +121,7 @@ Brief** by reading:
     and confirmation clarity on money movement.
 - **Fallback Palette & Typography:** Neutral gallery canvas (`#FFFFFF` /
   `#FAFAF9` for retail/hospitality; `#F8FAFC` for FinTech), crisp dark ink, and
-  one restrained accent (deep forest, navy, or warm espresso—matching brand).
+  one restrained accent (deep forest, navy, or warm espresso, matching brand).
   Pair `Playfair Display` or `Fraunces` (editorial hospitality/luxury retail) or
   `Plus Jakarta Sans` (FinTech/modern commerce) with `DM Sans` body and strict
   `tabular-nums` monospace for every price, currency, balance, and fee.

@@ -18,7 +18,7 @@ template.
   `references/domain-design-blueprints.md`.
 - [ ] **Preserve existing brand assets, synthesize when absent:** Keep real
   logos, brand voice, and intentional brand colors if already defined in the
-  repo—harmonizing them into clean 60-30-10 tokens with WCAG AA contrast. Only
+  repo, harmonizing them into clean 60-30-10 tokens with WCAG AA contrast. Only
   generate a fresh domain-native palette when no brand system exists.
 - [ ] **Prioritize industry-critical user journeys:** Elevate the primary tasks
   that matter most to that domain above the fold (for example, appointment &
@@ -39,8 +39,8 @@ Tailwind theme tokens, or design tokens):
   display/heading face + 1 highly legible body face) plus 1 monospace face
   strictly for code, metrics, and tabular data.
 - [ ] **Disciplined type scale & measure:** Establish clear visual contrast
-  between page titles, section headings, body prose (`15px–16px`, `1.5–1.7`
-  line height, `65–75ch` max measure), and muted metadata (`12px–13px`). Apply
+  between page titles, section headings, body prose (`15px to 16px`, `1.5 to 1.7`
+  line height, `65 to 75ch` max measure), and muted metadata (`12px to 13px`). Apply
   `text-wrap: balance` to display headings to prevent single-word orphans.
 - [ ] **Tabular numerals for data:** Enforce `font-variant-numeric: tabular-nums`
   (or monospace figures) on all tables, KPIs, prices, timers, and counters so
@@ -76,8 +76,8 @@ Tailwind theme tokens, or design tokens):
 
 ## 2. Responsive Layout & CSS Integrity
 
-- [ ] **Zero horizontal overflow across viewports:** Verify mobile (`360px–390px`),
-  tablet (`768px`), and desktop (`1280px–1440px`) widths. Fix rigid pixel widths,
+- [ ] **Zero horizontal overflow across viewports:** Verify mobile (`360px to 390px`),
+  tablet (`768px`), and desktop (`1280px to 1440px`) widths. Fix rigid pixel widths,
   flex/grid children missing `min-w-0`, and wide tables/code blocks lacking
   `overflow-x-auto`.
 - [ ] **No clipped, overlapping, or oversized sticky chrome:** Inspect sticky
@@ -104,7 +104,7 @@ journey gracefully:
   zero items, explain clearly why nothing appears and offer a direct recovery
   action (e.g. `"Clear filters"` or `"Create first item"`).
 - [ ] **Scoped error states with recovery:** Surface plain-language errors near
-  the affected component with a working retry or dismiss action—never a silent
+  the affected component with a working retry or dismiss action, never a silent
   blank screen or raw stack trace.
 - [ ] **Double-submit guards & mutation sync:** Disable submit, payment, AI
   generation, and destructive buttons while requests are in flight with clear

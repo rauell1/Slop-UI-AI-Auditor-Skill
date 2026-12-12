@@ -11,7 +11,7 @@ responses) across backend, edge worker, web, and mobile runtimes.
 
 - [ ] **Server-side auth on every protected route:** Verify every non-public
   API endpoint, server action, RPC handler, and WebSocket upgrade enforces
-  authentication on the server—never rely on client-side route guards or hidden
+  authentication on the server, never rely on client-side route guards or hidden
   UI buttons alone.
 - [ ] **Resource ownership & object-level authorization (IDOR):** Confirm
   endpoints reading, updating, or deleting a record by ID verify that the
@@ -36,7 +36,7 @@ responses) across backend, edge worker, web, and mobile runtimes.
 - [ ] **Strict runtime input validation:** Validate all request bodies, query
   params, path params, and headers at the API boundary using a typed schema
   (Zod, Valibot, Joi, Pydantic, Go struct validators) with explicit type, range,
-  and length caps—reject unknown or oversized payloads cleanly with `400`/`413`.
+  and length caps: reject unknown or oversized payloads cleanly with `400`/`413`.
 - [ ] **SQL & NoSQL injection prevention:** Use parameterized queries, prepared
   statements, or safe ORM query builders exclusively. Never concatenate or
   interpolate untrusted strings into SQL, and strip/validate object keys to
@@ -84,7 +84,7 @@ responses) across backend, edge worker, web, and mobile runtimes.
   in production HTTPS environments, and a tailored `Content-Security-Policy`
   (plus frame protection appropriate to whether the app is embedded).
 - [ ] **Rate limiting & payload size caps:** Enforce request body size limits
-  (e.g., `100kb`–`1mb` default) and per-IP/per-user rate limits on login,
+  (e.g., `100kb to 1mb` default) and per-IP/per-user rate limits on login,
   signup, password reset, search, file upload, and AI generation endpoints to
   prevent brute-force and denial-of-wallet abuse.
 - [ ] **Safe error responses:** Return structured, non-leaky error envelopes to

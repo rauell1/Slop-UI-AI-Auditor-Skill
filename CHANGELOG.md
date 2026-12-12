@@ -5,6 +5,21 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/). `scan_slop.py --version`,
 `package.json` and the newest release heading below always carry the same version.
 
+## [Unreleased]
+
+### Changed
+
+- The release workflow only runs for full version tags (`v1.2.3`), and after publishing it
+  moves the floating major tag (`v1`) to the same commit, so `@v1` users get each release
+  without a manual tag push.
+- The action accepts `changed-since: none` to report findings in every file, and the
+  self-test uses it so it no longer depends on the PR touching the fixture.
+- README: release badge, Quick Start from the release ZIP, a language coverage table with
+  known limits, and new About and topics text.
+- Removed the last em and en dashes from the reference playbooks and the domain blueprint view.
+- Added docs/next-steps-round4.md, a handover prompt built from scans of five public
+  repositories (Next.js Commerce, gin, NestJS, FastAPI, Django).
+
 ## [1.1.0] - 2026-12-12
 
 ### Added
@@ -64,5 +79,6 @@ All notable changes to this project are documented here. The format follows
 - First release: the `slop-ui-ai-auditor` Agent Skill (SKILL.md, four reference playbooks,
   `scan_slop.py`, `benchmark_scanner.py`, `verify_runtime.mjs`) and the React workbench.
 
+[Unreleased]: https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/compare/v1.1.0...HEAD
 [1.1.0]: https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/compare/53d56af...v1.1.0
 [1.0.0]: https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/commit/53d56af

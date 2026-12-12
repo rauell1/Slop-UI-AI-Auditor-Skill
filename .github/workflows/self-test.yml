@@ -20,6 +20,8 @@ jobs:
         with:
           path: tests/action-fixture
           fail-on: high
+          # The fixture rarely changes in a pull request, so scan every file.
+          changed-since: none
           upload-sarif: 'false'
 
       - name: Expect the gate to fail with one SSRF result in the SARIF report
