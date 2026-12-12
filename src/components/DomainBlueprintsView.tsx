@@ -71,7 +71,7 @@ export function DomainBlueprintsView({
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
             Before redesigning any interface, the skill reads{' '}
             <code className="font-mono text-xs text-slate-800 dark:text-slate-200">README.md</code>,
-            routes, and existing brand assets to match the project&apos;s real industry—preserving
+            routes, and existing brand assets to match the project&apos;s real industry, preserving
             established brand colors when present and generating a domain-native system when absent.
           </p>
         </div>
@@ -139,7 +139,7 @@ export function DomainBlueprintsView({
             value={readmeDraft}
             onChange={(e) => setReadmeDraft(e.target.value)}
             rows={3}
-            placeholder="Paste your README.md summary here (e.g. 'St. Mercy Regional Hospital — patient appointment portal, cardiology & urgent care triage, brand color #0F766E')..."
+            placeholder="Paste your README.md summary here (e.g. 'St. Mercy Regional Hospital: patient appointment portal, cardiology & urgent care triage, brand color #0F766E')..."
             className="w-full px-3.5 py-2.5 text-xs leading-relaxed text-slate-900 dark:text-slate-100 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-slate-100"
           />
 
@@ -162,7 +162,7 @@ export function DomainBlueprintsView({
                   </>
                 ) : (
                   <span className="text-slate-500 dark:text-slate-400">
-                    No strong industry keywords matched yet—select a blueprint manually below.
+                    No strong industry keywords matched yet: select a blueprint manually below.
                   </span>
                 )}
               </div>
@@ -205,7 +205,7 @@ export function DomainBlueprintsView({
             02. Preserve Real Brand Assets
           </div>
           <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-            Keep existing logos and brand colors if present—harmonizing them into a WCAG AA 60-30-10
+            Keep existing logos and brand colors if present, harmonizing them into a WCAG AA 60-30-10
             token scale. Synthesize a fallback palette only when none exists.
           </p>
         </div>
@@ -214,7 +214,7 @@ export function DomainBlueprintsView({
             03. Apply Industry Blueprint
           </div>
           <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-            Elevate typography, layout structures, and trust signals specific to that industry—so a
+            Elevate typography, layout structures, and trust signals specific to that industry, so a
             hospital never looks like a generic startup template.
           </p>
         </div>

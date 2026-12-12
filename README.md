@@ -1,15 +1,39 @@
 # slop-ui-ai-auditor
 
-> **About:** Reusable 7-file Agent Skill (`SKILL.md`) and local workbench to eliminate AI slop, harden full-stack APIs & security, audit Core Web Vitals/SEO, and apply README-first 21st-century UI/UX redesigns.
+[![Release](https://img.shields.io/github/v/release/rauell1/Slop-UI-AI-Auditor-Skill)](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/releases/latest)
+[![CI](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/actions/workflows/ci.yml/badge.svg)](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/actions/workflows/ci.yml)
+
+> **About:** Agent Skill, zero-dependency CLI and GitHub Action that audits AI-built apps for security holes, AI slop, SEO and UI/UX issues, with request-input taint tracking, SARIF output and baselines.
 >
-> **Topics:** `agent-skills` · `skill-md` · `ai-coding` · `code-audit` · `security-audit` · `api-security` · `ui-ux` · `design-systems` · `core-web-vitals` · `seo` · `static-analysis` · `github-actions` · `claude-code` · `codex` · `gemini-cli` · `cursor`
+> **Topics:** `agent-skills` · `skill-md` · `claude-code` · `codex` · `gemini-cli` · `cursor` · `ai-coding` · `ai-slop` · `code-audit` · `security-audit` · `sast` · `taint-analysis` · `static-analysis` · `sarif` · `github-actions` · `api-security` · `ui-ux` · `seo` · `core-web-vitals` · `design-systems`
 
 Built on the open `SKILL.md` standard with progressive disclosure, a zero-dependency Python 3 pre-scanner (with CI/CD severity gates and `.slopignore`), and a local-only React + Tailwind workbench.
 
-> **Tip (GitHub sidebar):** GitHub does not auto-sync its right-hand **About** description or **Topics** from committed files. Set them in GitHub via the gear icon next to **About**, or run:
+> **Tip (GitHub sidebar):** GitHub does not sync the **About** description or **Topics** from committed files. Set them with the gear icon next to **About** on the repository page, or run this once (GitHub CLI, any shell):
 > ```bash
-> gh repo edit --description "Reusable 7-file Agent Skill (SKILL.md) and local workbench to eliminate AI slop, harden full-stack APIs & security, audit Core Web Vitals/SEO, and apply README-first 21st-century UI/UX redesigns." --add-topic agent-skills,skill-md,ai-coding,code-audit,security-audit,api-security,ui-ux,design-systems,core-web-vitals,seo,static-analysis,github-actions,claude-code,codex,gemini-cli,cursor
+> gh repo edit rauell1/Slop-UI-AI-Auditor-Skill --description "Agent Skill, zero-dependency CLI and GitHub Action that audits AI-built apps for security holes, AI slop, SEO and UI/UX issues, with request-input taint tracking, SARIF output and baselines." --homepage "https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/releases/latest" --add-topic agent-skills,skill-md,claude-code,codex,gemini-cli,cursor,ai-coding,ai-slop,code-audit,security-audit,sast,taint-analysis,static-analysis,sarif,github-actions,api-security,ui-ux,seo,core-web-vitals,design-systems
 > ```
+
+## Quick Start
+
+1. **Get the skill.** Download `slop-ui-ai-auditor.zip` from the [latest release](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/releases/latest) and unzip it into your agent's skills folder (see [Drop-In Installation](#drop-in-installation-across-agents)).
+2. **Ask your agent** to "use the slop-ui-ai-auditor skill on this repository" (full prompt in [Example Agent Prompt](#example-agent-prompt)).
+3. **Or run the scanner directly:** `python3 slop-ui-ai-auditor/scripts/scan_slop.py . --fail-on high` (Python 3.8+, nothing to install).
+4. **Or gate pull requests** with `uses: rauell1/Slop-UI-AI-Auditor-Skill@v1` (see [Reusable GitHub Action](#reusable-github-action)).
+
+## What It Covers (and What It Does Not)
+
+The AI review workflow in `SKILL.md` and the `references/` playbooks work on any repository, because the agent reads the code itself. The deterministic scanner is narrower:
+
+| Area | Coverage |
+| --- | --- |
+| **JavaScript / TypeScript** (Node, Express, Koa, Fastify, Next.js, NestJS, React) | Full: line rules plus request-input taint across variables, functions, files, `.then` callbacks, `router.param`, class fields and object spread |
+| **Python** (Flask, Django, FastAPI) | Full: AST rules plus the same taint engine |
+| **Vue and Svelte single-file components** | `<script>` blocks get full JS taint, templates get the XSS sink check |
+| **HTML, CSS, Markdown, config files** | SEO, viewport, placeholder copy, secrets, wildcard CORS and other line rules |
+| **Go, Java, Kotlin, PHP, Ruby, C#, Rust** | Generic line rules only (secrets, TODO stubs, placeholder copy). No taint tracking and no language-specific sinks yet |
+
+Known limits: the taint engine is pattern and line based rather than a full parser, so a callback body that spans many lines loses taint after its first statement, and class fields are tracked per file rather than per class. Library and framework source code (as opposed to applications) produces more findings that need review, and test or documentation folders should be listed in `.slopignore`. See [docs/RULES.md](docs/RULES.md) for every rule.
 
 ---
 
@@ -109,7 +133,7 @@ node skills/slop-ui-ai-auditor/scripts/verify_runtime.mjs http://localhost:3000
 ```
 
 Every rule is documented in [docs/RULES.md](docs/RULES.md), and changes are listed in [CHANGELOG.md](CHANGELOG.md).
-Pushing a `v*` tag that matches `scan_slop.py --version` publishes a GitHub Release with the skill ZIP attached.
+Pushing a version tag such as `v1.1.0` that matches `scan_slop.py --version` publishes a GitHub Release with the skill ZIP attached. The same workflow then moves the floating `v1` tag to that commit, so `@v1` users get the update automatically.
 
 ### Reusable GitHub Action
 

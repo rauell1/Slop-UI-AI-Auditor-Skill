@@ -9,7 +9,7 @@ and public portals.
 ## 1. Core Web Vitals (LCP, CLS & INP)
 
 - [ ] **Largest Contentful Paint (LCP) priority:** Ensure the primary above-the-
-  fold hero image or headline renders immediately—never hide hero content
+  fold hero image or headline renders immediately, never hide hero content
   behind scroll-reveal animations, client-only auth spinners, or `loading="lazy"`
   on the LCP image. Preload critical hero assets where appropriate.
 - [ ] **Cumulative Layout Shift (CLS) stability:** Reserve explicit dimensions
@@ -20,7 +20,7 @@ and public portals.
   unmemoized table recalculations on every keystroke; debounce expensive search
   or offload heavy work cleanly.
 - [ ] **Compositor-only animations:** Animate only `transform`, `opacity`, or
-  `filter`—never animate layout geometry (`width`, `height`, `top`, `left`,
+  `filter`, never animate layout geometry (`width`, `height`, `top`, `left`,
   `margin`) during scroll or hover.
 
 ---
@@ -48,7 +48,7 @@ and public portals.
 
 - [ ] **Unique title & meta description:** Verify every public page sets a
   clear, accurate `<title>` and `<meta name="description">` matching actual page
-  content—never leftover scaffold defaults (`Vite App`, `React App`,
+  content, never leftover scaffold defaults (`Vite App`, `React App`,
   `My App`).
 - [ ] **Viewport & social share metadata:** Confirm `<meta name="viewport" content="width=device-width, initial-scale=1.0">`
   is present along with OpenGraph (`og:title`, `og:description`, `og:type`) and

@@ -77,7 +77,7 @@ export const DOMAIN_BLUEPRINTS: DomainBlueprint[] = [
     ],
     essentialStructures: [
       'Above-the-fold direct paths for Book Appointment, Find a Doctor / Department, Patient Portal, and Urgent Care info.',
-      'Scannable clinician and department cards with clear credentials, clinic hours, and availability—no pill badge clutter.',
+      'Scannable clinician and department cards with clear credentials, clinic hours, and availability, no pill badge clutter.',
       'Forgiving multi-step intake and appointment forms with explicit field labels, 44px+ touch targets, and privacy reassurance.',
     ],
     antiPatterns: [
@@ -123,7 +123,7 @@ export const DOMAIN_BLUEPRINTS: DomainBlueprint[] = [
       'Editorial confidence and sharp conversion hierarchy on marketing sites; flat, single-elevation precision on SaaS dashboards.',
     typography: {
       display: 'Bricolage Grotesque / Fraunces / Plus Jakarta Sans',
-      body: 'DM Sans (15px–16px)',
+      body: 'DM Sans (15px to 16px)',
       mono: 'JetBrains Mono (pricing, metrics, tables)',
     },
     fallbackPalette: [
