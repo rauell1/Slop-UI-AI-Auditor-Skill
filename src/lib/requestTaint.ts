@@ -45,6 +45,34 @@ interface TaintSink {
 
 export const TAINT_JS_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
 
+// Vue / Svelte single-file components: only `<script>` blocks are code; route values are request input,
+// and template HTML bindings (`v-html="x"`, `{@html x}`) are XSS sinks checked once the script has run.
+export const SFC_EXTS = ['.vue', '.svelte'];
+const SFC_SCRIPT_RE = /(<script\b[^>]*>)([\s\S]*?)(<\/script\s*>)/gi;
+const SFC_ROUTE_SOURCE_RE =
+  /(?<![\w$.])(?:useRoute\s*\(\s*\)|\$route|route)(?=\s*\.\s*(?:query|params)\b)|(?<![\w$.])\$?page(?=\s*\.\s*url\s*\.\s*searchParams\b)/g;
+const SFC_REACTIVE_LABEL_RE = /^[ \t]*\$:[ \t]*/gm;
+const SFC_HTML_SINK_RE = /\bv-html\s*=\s*(?:"([^"]*)"|'([^']*)')|\{@html\s+([^}]*)\}/g;
+
+function sfcPrepare(content: string): { code: string; sinks: [number, string][] } {
+  const keep = new Uint8Array(content.length);
+  for (const m of content.matchAll(SFC_SCRIPT_RE)) {
+    const bodyStart = m.index! + m[1].length;
+    keep.fill(1, bodyStart, bodyStart + m[2].length);
+  }
+  let code = '';
+  for (let i = 0; i < content.length; i += 1) code += keep[i] || content[i] === '\n' ? content[i] : ' ';
+  code = code.replace(SFC_ROUTE_SOURCE_RE, (t) => 'req'.padEnd(t.length, ' '));
+  code = code.replace(SFC_REACTIVE_LABEL_RE, (t) => ' '.repeat(t.length));
+  const sinks: [number, string][] = [];
+  for (const m of content.matchAll(SFC_HTML_SINK_RE)) {
+    if (keep[m.index!]) continue;
+    const expr = m[1] ?? m[2] ?? m[3];
+    sinks.push([(content.slice(0, m.index!).match(/\n/g) ?? []).length, expr]);
+  }
+  return { code, sinks };
+}
+
 export const REQUEST_SOURCE_RE = new RegExp(
   String.raw`(?<![\w$.])(?:req|request|ctx(?:\.request)?)\s*\.\s*` +
     String.raw`(?:query|params|body|headers|header|cookies|args|form|formData|values|json|files|data|GET|POST|FILES|COOKIES|META|` +
@@ -116,6 +144,47 @@ const GUARD_CLEARS_RULES = ['path-traversal-user-input', 'ssrf-user-controlled-u
 // `u = new URL(v)` / `p = urlparse(v)`: validating the parsed value also validates `v`.
 const URL_WRAPPER_RE =
   /^\s*(?:await\s+)?(?:new\s+URL|urlparse|urlsplit|urllib\.parse\.urlparse|URL)\s*\(\s*([A-Za-z_$][\w$]*)\s*[,)]/;
+
+// `Promise.resolve(x).then((v) => ...)` / `p.then(function (v) {...})`: the callback parameter carries the value.
+const JS_THEN_BIND_RE =
+  /\.\s*then\s*\(\s*(?:async\s+)?(?:function\s*[A-Za-z_$]?[\w$]*\s*\(\s*([A-Za-z_$][\w$]*)[^)]*\)|\(\s*([A-Za-z_$][\w$]*)[^)]*\)\s*=>|([A-Za-z_$][\w$]*)\s*=>)/g;
+// Receivers a `.then` callback binds from: `Promise.resolve(<expr>)` or a plain identifier / property chain.
+const JS_THEN_RECEIVER_RE = /(?:Promise\s*\.\s*resolve\s*\(([\s\S]*)\)|([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*))\s*$/;
+// Express `router.param('id', (req, res, next, id) => ...)`: the fourth parameter is the route value.
+const JS_ROUTER_PARAM_RE =
+  /\b(?:router|app|[A-Za-z_$][\w$]*[Rr]outer)\s*\.\s*param\s*\(\s*['"`][^'"`]*['"`]\s*,\s*(?:async\s+)?(?:function\s*[A-Za-z_$]?[\w$]*\s*)?\(\s*[A-Za-z_$][\w$]*\s*,\s*[A-Za-z_$][\w$]*\s*,\s*[A-Za-z_$][\w$]*\s*,\s*([A-Za-z_$][\w$]*)/;
+// Instance fields written from request input (`this.url = req.query.u`, `self.url = request.args['u']`).
+const FIELD_WRITE_RE = /^\s*(?:this|self)\s*\.\s*([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=(?![=>])([\s\S]*)$/;
+const FIELD_READ_RE = /(?<![\w$.])(?:this|self)\s*\.\s*([A-Za-z_$][\w$]*)/g;
+const SPREAD_RE = /\.\.\.(?=[A-Za-z_$])/g;
+
+const isIdentChar = (c: string): boolean => /[A-Za-z0-9_$.]/.test(c);
+
+/** The expression a `.then` at the end of `text` is called on (balanced parentheses, identifiers, dots). */
+function thenReceiver(text: string): string {
+  let k = text.length;
+  while (k > 0 && /\s/.test(text[k - 1])) k -= 1;
+  const end = k;
+  while (k > 0) {
+    const ch = text[k - 1];
+    if (ch === ')') {
+      let depth = 0;
+      while (k > 0) {
+        const c = text[k - 1];
+        if (c === ')') depth += 1;
+        if (c === '(') depth -= 1;
+        k -= 1;
+        if (depth === 0) break;
+      }
+    } else if (isIdentChar(ch) || /\s/.test(ch)) {
+      if (/\s/.test(ch) && k - 1 > 0 && !(isIdentChar(text[k - 2]) || text[k - 2] === ')')) break;
+      k -= 1;
+    } else {
+      break;
+    }
+  }
+  return text.slice(k, end).trim();
+}
 
 const reEscape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -284,6 +353,15 @@ function buildTaintSinks(entries: JsonTaintSink[]): TaintSink[] {
 }
 
 const JS_TAINT_SINKS: TaintSink[] = buildTaintSinks(rulesJson.taint_sinks.js as JsonTaintSink[]);
+const SFC_XSS_SINK: TaintSink = {
+  ruleId: 'xss-user-input',
+  severity: 'High',
+  message: 'Template HTML binding renders route input{via} (XSS); sanitize with `DOMPurify.sanitize()` or bind as text',
+  remediation:
+    JS_TAINT_SINKS.find((x) => x.ruleId === 'xss-user-input')?.remediation ??
+    'Escape untrusted text or sanitize HTML with `DOMPurify.sanitize()`.',
+  pattern: /(?!x)x/,
+};
 const PY_TAINT_SINKS: TaintSink[] = buildTaintSinks(rulesJson.taint_sinks.py as JsonTaintSink[]);
 
 export const LOADED_TAINT_RULE_IDS = {
@@ -960,6 +1038,7 @@ interface Module {
   thisFields: Map<string, string>;
   classes: Set<string>;
   hasSource: boolean;
+  sfcSinks: [number, string][];
 }
 
 export const posixNorm = (path: string): string => {
@@ -1323,12 +1402,14 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
       continue;
     }
     const ext = extOf(path);
-    if (ext !== '.py' && !TAINT_JS_EXTS.includes(ext)) continue;
+    if (ext !== '.py' && !TAINT_JS_EXTS.includes(ext) && !SFC_EXTS.includes(ext)) continue;
+    const sfc = SFC_EXTS.includes(ext) ? sfcPrepare(content) : null;
     modules.set(rel, {
       rel,
       python: ext === '.py',
-      content,
+      content: sfc ? sfc.code : content,
       lines: content.split('\n'),
+      sfcSinks: sfc ? sfc.sinks : [],
       code: '',
       codeLines: [],
       lineStarts: [],
@@ -1366,7 +1447,8 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
       (m) =>
         REQUEST_SOURCE_RE.test(m.content) ||
         PARAM_SOURCE_HINT_RE.test(m.content) ||
-        (anyLocalsWriters && !m.python && /(?:req|res)\.locals\.[A-Za-z_$][\w$]*/.test(m.content)),
+        (anyLocalsWriters && !m.python && /(?:req|res)\.locals\.[A-Za-z_$][\w$]*/.test(m.content)) ||
+        (!m.python && m.content.includes('.param') && JS_ROUTER_PARAM_RE.test(m.content)),
     )
     .map((m) => m.rel);
   while (stack.length) {
@@ -1415,7 +1497,10 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
       if (fn.className && !mod.funcs.has(`${fn.className}.${fn.name}`)) mod.funcs.set(`${fn.className}.${fn.name}`, fn);
       if (!mod.funcs.has(fn.name)) mod.funcs.set(fn.name, fn);
     }
-    mod.hasSource = REQUEST_SOURCE_RE.test(mod.code) || found.some((fn) => fn.sourceParamNames.size > 0);
+    mod.hasSource =
+      REQUEST_SOURCE_RE.test(mod.code) ||
+      found.some((fn) => fn.sourceParamNames.size > 0) ||
+      (!mod.python && mod.code.includes('.param') && JS_ROUTER_PARAM_RE.test(mod.code));
   }
 
   const keyOf = (rel: string, name: string): FuncKey => `${rel}\u0000${name}`;
@@ -1563,6 +1648,7 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
 
   const summaries = new Map<FuncKey, FuncSummary>();
   const cleared = new Map<string, Set<string>>();
+  const fieldsByRel = new Map<string, Map<string, number>>();
 
   const run = (mod: Module, start: number, end: number, initial: Map<string, Taint>, inFunction: boolean) => {
     const { python, code, codeLines, lineStarts, lines, content } = mod;
@@ -1574,6 +1660,22 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
     const wrapperOf = new Map<string, string>();
     const validatedVars = new Set<string>();
     const sourceLineOf = new Map<string, number>();
+    let taintedFields = fieldsByRel.get(mod.rel);
+    if (!taintedFields) {
+      taintedFields = new Map<string, number>();
+      if (mod.code.includes('this') || mod.code.includes('self')) {
+        mod.codeLines.forEach((fLn, fIdx) => {
+          const stmts: [number, string][] = mod.python ? [[0, fLn]] : splitJsStatements(fLn);
+          for (const [, fStmt] of stmts) {
+            const fwm = FIELD_WRITE_RE.exec(fStmt);
+            if (fwm && REQUEST_SOURCE_RE.test(stripSanitized(fwm[2])) && !taintedFields!.has(fwm[1])) {
+              taintedFields!.set(fwm[1], fIdx + 1);
+            }
+          }
+        });
+      }
+      fieldsByRel.set(mod.rel, taintedFields);
+    }
     const hits: RawHit[] = [];
     const returned = new Set<number | null>();
     let returnLine = 0;
@@ -1600,6 +1702,7 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
     ): { via: string; root: number | null; steps: TaintTraceStep[]; ipOnly: boolean }[] => {
       const found: { via: string; root: number | null; steps: TaintTraceStep[]; ipOnly: boolean }[] = [];
       let expr = stripSanitized(input, extraSan);
+      if (expr.includes('...')) expr = expr.replace(SPREAD_RE, '   ');
       if (depth < 3 && summaries.size) {
         const spans: [number, number][] = [];
         for (const call of callsIn(mod, expr, instances)) {
@@ -1659,6 +1762,18 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
               ipOnly: false,
             });
           }
+        }
+      }
+      if (taintedFields.size && (expr.includes('this') || expr.includes('self'))) {
+        for (const fm of expr.matchAll(FIELD_READ_RE)) {
+          const fLine = taintedFields.get(fm[1]);
+          if (fLine === undefined) continue;
+          found.push({
+            via: ` via field \`${fm[1]}\` (set from request input on line ${fLine})`,
+            root: null,
+            steps: [{ file: mod.rel, line: fLine, role: 'source', label: `field ${fm[1]}` }],
+            ipOnly: false,
+          });
         }
       }
       for (const [name, t] of tainted) {
@@ -1756,6 +1871,35 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
         // Track callback/comprehension item bindings
         const tempBound: [string, Taint | undefined][] = [];
         if (!python) {
+          if (!inFunction) {
+            const rpm = JS_ROUTER_PARAM_RE.exec(stmt);
+            if (rpm) {
+              tainted.set(rpm[1], {
+                desc: `route parameter callback value on line ${curLine}`,
+                root: null,
+                steps: [{ file: mod.rel, line: curLine, role: 'source', label: `router.param ${rpm[1]}` }],
+                ipOnly: false,
+              });
+            }
+          }
+          if (stmt.includes('.then')) {
+            for (const thm of stmt.matchAll(JS_THEN_BIND_RE)) {
+              const thParam = thm[1] || thm[2] || thm[3];
+              const rcv = JS_THEN_RECEIVER_RE.exec(thenReceiver(stmt.slice(0, thm.index!)));
+              if (!thParam || !rcv) continue;
+              const thHits = taintsIn(rcv[1] !== undefined ? rcv[1] : rcv[2], curLine);
+              if (thHits.length) {
+                const root = thHits.some((h) => h.root === null) ? null : thHits[0].root;
+                tempBound.push([thParam, tainted.get(thParam)]);
+                tainted.set(thParam, {
+                  desc: root === null ? `promise value from request input on line ${curLine}` : 'derived from a parameter',
+                  root,
+                  steps: thHits[0].steps,
+                  ipOnly: thHits.every((h) => h.ipOnly),
+                });
+              }
+            }
+          }
           const cbm = JS_CALLBACK_BIND_RE.exec(stmt);
           if (cbm) {
             const cbParam = cbm[2] || cbm[3];
@@ -1972,6 +2116,23 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
             else tainted.set(nm, prev);
           }
         }
+      }
+    }
+    // Template HTML bindings of a single-file component see the script's final top-level state.
+    if (!inFunction && mod.sfcSinks.length) {
+      for (const [sIdx, sExpr] of mod.sfcSinks) {
+        const t = taintsIn(sExpr, sIdx + 1)[0];
+        if (!t) continue;
+        hits.push({
+          sink: SFC_XSS_SINK,
+          file: mod.rel,
+          line: sIdx,
+          via: t.via,
+          root: t.root,
+          chain: [],
+          trace: [...t.steps, { file: mod.rel, line: sIdx + 1, role: 'sink', label: SFC_XSS_SINK.ruleId }],
+          ipOnly: t.ipOnly,
+        });
       }
     }
     return { hits, returned, returnLine };

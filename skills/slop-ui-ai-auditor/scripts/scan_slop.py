@@ -1055,6 +1055,50 @@ JS_CALLBACK_BIND_RE = re.compile(
     r"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(?:map|forEach|flatMap|filter|some|every)\s*\(\s*"
     r"(?:async\s+)?(?:\(\s*([A-Za-z_$][\w$]*)[^)]*\)|([A-Za-z_$][\w$]*))\s*=>"
 )
+# `Promise.resolve(x).then((v) => ...)` / `p.then(function (v) {...})`: the callback parameter carries the value.
+JS_THEN_BIND_RE = re.compile(
+    r"\.\s*then\s*\(\s*(?:async\s+)?(?:function\s*[A-Za-z_$]?[\w$]*\s*\(\s*([A-Za-z_$][\w$]*)[^)]*\)"
+    r"|\(\s*([A-Za-z_$][\w$]*)[^)]*\)\s*=>|([A-Za-z_$][\w$]*)\s*=>)"
+)
+# Receivers a `.then` callback binds from: `Promise.resolve(<expr>)` or a plain identifier / property chain.
+JS_THEN_RECEIVER_RE = re.compile(r"(?:Promise\s*\.\s*resolve\s*\((.*)\)|([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*))\s*$", re.S)
+# Express `router.param('id', (req, res, next, id) => ...)`: the fourth parameter is the route value.
+JS_ROUTER_PARAM_RE = re.compile(
+    r"\b(?:router|app|[A-Za-z_$][\w$]*[Rr]outer)\s*\.\s*param\s*\(\s*['\"`][^'\"`]*['\"`]\s*,\s*(?:async\s+)?"
+    r"(?:function\s*[A-Za-z_$]?[\w$]*\s*)?\(\s*[A-Za-z_$][\w$]*\s*,\s*[A-Za-z_$][\w$]*\s*,\s*[A-Za-z_$][\w$]*\s*,\s*([A-Za-z_$][\w$]*)"
+)
+# Instance fields written from request input (`this.url = req.query.u`, `self.url = request.args['u']`).
+FIELD_WRITE_RE = re.compile(r"^\s*(?:this|self)\s*\.\s*([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=(?![=>])(.*)$")
+FIELD_READ_RE = re.compile(r"(?<![\w$.])(?:this|self)\s*\.\s*([A-Za-z_$][\w$]*)")
+SPREAD_RE = re.compile(r"\.\.\.(?=[A-Za-z_$])")
+
+
+def _then_receiver(text: str) -> str:
+    """The expression a `.then` at the end of `text` is called on (balanced parentheses, identifiers, dots)."""
+    k = len(text)
+    while k > 0 and text[k - 1].isspace():
+        k -= 1
+    end = k
+    while k > 0:
+        ch = text[k - 1]
+        if ch == ")":
+            depth = 0
+            while k > 0:
+                c = text[k - 1]
+                depth += c == ")"
+                depth -= c == "("
+                k -= 1
+                if depth == 0:
+                    break
+        elif ch.isalnum() or ch in "_$." or ch.isspace():
+            if ch.isspace() and k - 1 > 0 and not (text[k - 2].isalnum() or text[k - 2] in "_$.)"):
+                break
+            k -= 1
+        else:
+            break
+    return text[k:end].strip()
+
+
 # Validation guards: an `if` that checks a tainted value against an allowlist, a confined base
 # path, a relative-path rule or a regex, and leaves the code path when the check fails, makes
 # that value safe for the rest of the block. Checks that do not exit (only log) change nothing.
@@ -1246,6 +1290,43 @@ def _build_taint_sinks(entries: List[dict]) -> List[TaintSink]:
 
 JS_TAINT_SINKS: List[TaintSink] = _build_taint_sinks(_RULES_DATA.get("taint_sinks", {}).get("js", []))
 PY_TAINT_SINKS: List[TaintSink] = _build_taint_sinks(_RULES_DATA.get("taint_sinks", {}).get("py", []))
+
+# Vue / Svelte single-file components: only `<script>` blocks are code; route values are request input,
+# and template HTML bindings (`v-html="x"`, `{@html x}`) are XSS sinks checked once the script has run.
+SFC_EXTS = {".vue", ".svelte"}
+SFC_SCRIPT_RE = re.compile(r"(<script\b[^>]*>)(.*?)(</script\s*>)", re.S | re.I)
+SFC_ROUTE_SOURCE_RE = re.compile(
+    r"(?<![\w$.])(?:useRoute\s*\(\s*\)|\$route|route)(?=\s*\.\s*(?:query|params)\b)"
+    r"|(?<![\w$.])\$?page(?=\s*\.\s*url\s*\.\s*searchParams\b)"
+)
+SFC_REACTIVE_LABEL_RE = re.compile(r"(?m)(?<=^)[ \t]*\$:[ \t]*")
+SFC_HTML_SINK_RE = re.compile(r"""\bv-html\s*=\s*(?:"([^"]*)"|'([^']*)')|\{@html\s+([^}]*)\}""")
+SFC_XSS_SINK = TaintSink(
+    rule_id="xss-user-input",
+    severity="High",
+    category="Security & API",
+    message="Template HTML binding renders route input{via} (XSS); sanitize with `DOMPurify.sanitize()` or bind as text",
+    pattern=re.compile(r"(?!x)x"),
+)
+
+
+def _sfc_prepare(content: str) -> Tuple[str, List[Tuple[int, str]]]:
+    """Blank all but `<script>` bodies (same length and lines), mark route sources, collect template HTML sinks."""
+    keep = [False] * len(content)
+    for m in SFC_SCRIPT_RE.finditer(content):
+        for k in range(m.start(2), m.end(2)):
+            keep[k] = True
+    chars = [c if keep[i] or c == "\n" else " " for i, c in enumerate(content)]
+    code = "".join(chars)
+    code = SFC_ROUTE_SOURCE_RE.sub(lambda m: "req".ljust(len(m.group(0))), code)
+    code = SFC_REACTIVE_LABEL_RE.sub(lambda m: " " * len(m.group(0)), code)  # Svelte `$: x = ...`
+    sinks: List[Tuple[int, str]] = []
+    for m in SFC_HTML_SINK_RE.finditer(content):
+        if keep[m.start()]:
+            continue
+        expr = next(g for g in m.groups() if g is not None)
+        sinks.append((content.count("\n", 0, m.start()), expr))
+    return code, sinks
 
 
 _JS_CODE_TOKEN_RE = re.compile(r"['\"`/]")
@@ -1928,6 +2009,7 @@ class _Module:
     this_fields: Dict[str, str] = field(default_factory=dict)
     classes: Set[str] = field(default_factory=set)
     has_source: bool = False
+    sfc_sinks: List[Tuple[int, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -2301,8 +2383,12 @@ def analyze_repository_taint(
         if base_name in {"tsconfig.json", "jsconfig.json", "package.json"}:
             config_files[norm_rel] = content
             continue
-        if ext == ".py" or ext in TAINT_JS_EXTS:
-            modules[norm_rel] = _Module(rel=norm_rel, python=ext == ".py", content=content, lines=lines)
+        if ext == ".py" or ext in TAINT_JS_EXTS or ext in SFC_EXTS:
+            if ext in SFC_EXTS:
+                sfc_code, sfc_sinks = _sfc_prepare(content)
+                modules[norm_rel] = _Module(rel=norm_rel, python=False, content=sfc_code, lines=lines, sfc_sinks=sfc_sinks)
+            else:
+                modules[norm_rel] = _Module(rel=norm_rel, python=ext == ".py", content=content, lines=lines)
     if not modules:
         return [], {}
     known = set(modules)
@@ -2354,6 +2440,8 @@ def analyze_repository_taint(
         ) and _FAST_JS_PARAM_HINT_RE.search(c) and PARAM_SOURCE_HINT_RE.search(c):
             stack.append(rel)
         elif any_locals_writers and ".locals." in c and _locals_any_re.search(c):
+            stack.append(rel)
+        elif not mod.python and ".param" in c and JS_ROUTER_PARAM_RE.search(c):
             stack.append(rel)
     while stack:
         rel = stack.pop()
@@ -2425,8 +2513,10 @@ def analyze_repository_taint(
             if fn.class_name:
                 mod.funcs.setdefault(f"{fn.class_name}.{fn.name}", fn)
             mod.funcs.setdefault(fn.name, fn)
-        mod.has_source = bool(REQUEST_SOURCE_RE.search(mod.code)) or any(
-            bool(fn.source_param_names) for fn in found
+        mod.has_source = (
+            bool(REQUEST_SOURCE_RE.search(mod.code))
+            or any(bool(fn.source_param_names) for fn in found)
+            or (not mod.python and ".param" in mod.code and bool(JS_ROUTER_PARAM_RE.search(mod.code)))
         )
         if cache is not None and sig is not None:
             cache.parsed_modules[rel] = (sig, mod)
@@ -2570,6 +2660,7 @@ def analyze_repository_taint(
 
     summaries: Dict[FuncKey, _FuncSummary] = {}
     cleared: Dict[str, Set[Tuple[int, str]]] = {}
+    fields_by_rel: Dict[str, Dict[str, int]] = {}
     # Taint entry: (desc, root, source_trace_steps, is_ip_only)
     Taint = Tuple[str, Optional[int], Tuple[TraceStep, ...], bool]
     Hit = Tuple[TaintSink, str, int, str, Optional[int], Tuple[str, ...], Tuple[TraceStep, ...], bool]
@@ -2590,6 +2681,16 @@ def analyze_repository_taint(
         wrapper_of: Dict[str, str] = {}
         validated_vars: Set[str] = set()
         source_line_of: Dict[str, int] = {}
+        tainted_fields = fields_by_rel.get(mod.rel)
+        if tainted_fields is None:
+            tainted_fields = {}
+            if "this" in mod.code or "self" in mod.code:
+                for f_idx, f_ln in enumerate(mod.code_lines):
+                    for _c, f_stmt in ([(0, f_ln)] if mod.python else _split_js_statements(f_ln)):
+                        fwm = FIELD_WRITE_RE.match(f_stmt)
+                        if fwm and REQUEST_SOURCE_RE.search(_strip_sanitized(fwm.group(2))):
+                            tainted_fields.setdefault(fwm.group(1), f_idx + 1)
+            fields_by_rel[mod.rel] = tainted_fields
         instances: Dict[str, str] = {}
         hits: List[Hit] = []
         returned: Set[Optional[int]] = set()
@@ -2614,6 +2715,8 @@ def analyze_repository_taint(
         ) -> List[Tuple[str, Optional[int], Tuple[TraceStep, ...], bool]]:
             found: List[Tuple[str, Optional[int], Tuple[TraceStep, ...], bool]] = []
             expr = _strip_sanitized(expr, extra_san)
+            if "..." in expr:
+                expr = SPREAD_RE.sub("   ", expr)
             if depth < 3 and summaries:
                 spans: List[Tuple[int, int]] = []
                 for key, short, cstart, cend in calls_in(mod, expr, instances):
@@ -2651,6 +2754,12 @@ def analyze_repository_taint(
                         w_file, w_line = tainted_locals[loc_key]
                         src_step = (w_file, w_line, "source", f"res.locals.{loc_key}")
                         found.append((f" via `res.locals.{loc_key}` (set in `{w_file}` on line {w_line})", None, (src_step,), False))
+            if tainted_fields and ("this" in expr or "self" in expr):
+                for fm in FIELD_READ_RE.finditer(expr):
+                    if fm.group(1) in tainted_fields:
+                        f_line = tainted_fields[fm.group(1)]
+                        src_step = (mod.rel, f_line, "source", f"field {fm.group(1)}")
+                        found.append((f" via field `{fm.group(1)}` (set from request input on line {f_line})", None, (src_step,), False))
             for name, (desc, root, src_steps, ip_only) in tainted.items():
                 if extra_san is not None and name in nosql_safe_vars:
                     continue
@@ -2737,6 +2846,31 @@ def analyze_repository_taint(
                 # Track callback bindings (`taintedItems.map((item) => fetch(item))`)
                 temp_bound: List[Tuple[str, Optional[Taint]]] = []
                 if not python:
+                    if not in_function:
+                        rpm = JS_ROUTER_PARAM_RE.search(stmt)
+                        if rpm:
+                            tainted[rpm.group(1)] = (
+                                f"route parameter callback value on line {cur_line}",
+                                None,
+                                ((mod.rel, cur_line, "source", f"router.param {rpm.group(1)}"),),
+                                False,
+                            )
+                    if ".then" in stmt:
+                        for thm in JS_THEN_BIND_RE.finditer(stmt):
+                            th_param = thm.group(1) or thm.group(2) or thm.group(3)
+                            rcv = JS_THEN_RECEIVER_RE.search(_then_receiver(stmt[: thm.start()]))
+                            if not th_param or not rcv:
+                                continue
+                            th_hits = taints_in(rcv.group(1) if rcv.group(1) is not None else rcv.group(2), cur_line)
+                            if th_hits:
+                                root = None if any(r is None for _, r, _, _ in th_hits) else th_hits[0][1]
+                                temp_bound.append((th_param, tainted.get(th_param)))
+                                tainted[th_param] = (
+                                    f"promise value from request input on line {cur_line}" if root is None else "derived from a parameter",
+                                    root,
+                                    th_hits[0][2],
+                                    all(ip for _, _, _, ip in th_hits),
+                                )
                     cbm = JS_CALLBACK_BIND_RE.search(stmt)
                     if cbm:
                         coll_expr = cbm.group(1)
@@ -2930,6 +3064,14 @@ def analyze_repository_taint(
                             tainted.pop(nm, None)
                         else:
                             tainted[nm] = prev
+
+        # Template HTML bindings of a single-file component see the script's final top-level state.
+        if not in_function and mod.sfc_sinks:
+            for s_idx, s_expr in mod.sfc_sinks:
+                for via, root, src_steps, ip_only in taints_in(s_expr, s_idx + 1):
+                    sink_step = (mod.rel, s_idx + 1, "sink", SFC_XSS_SINK.rule_id)
+                    hits.append((SFC_XSS_SINK, mod.rel, s_idx, via, root, (), src_steps + (sink_step,), ip_only))
+                    break
 
         return hits, returned, return_line
 
@@ -3366,7 +3508,7 @@ def _scan_single_file_worker(
             if len(file_findings) >= max_findings:
                 break
 
-    if ext in TAINT_JS_EXTS or ext == ".py" or path.name in {"tsconfig.json", "jsconfig.json", "package.json"}:
+    if ext in TAINT_JS_EXTS or ext in SFC_EXTS or ext == ".py" or path.name in {"tsconfig.json", "jsconfig.json", "package.json"}:
         taint_input = (rel, content, lines, ext)
 
     return (rel, mtime_ns, size, file_findings, file_ignores, brand_hexes, taint_input)
