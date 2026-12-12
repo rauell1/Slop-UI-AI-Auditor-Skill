@@ -18,6 +18,7 @@ import {
   type TaintTraceStep,
 } from './requestTaint';
 import rulesJson from '../../skills/slop-ui-ai-auditor/rules/rules.json';
+import { analyzeLangTaint, langTaintSupports } from './langTaint';
 
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low';
 
@@ -463,6 +464,26 @@ export function scanCodeSnippet(
       }
     }
   });
+
+  // Go, PHP, Ruby, Java and Kotlin: same-function request-input taint (scan_slop.py analyze_lang_taint).
+  if (langTaintSupports(ext)) {
+    const have = new Set(findings.map((f) => `${f.line}:${f.ruleId}`));
+    for (const hit of analyzeLangTaint(filename, code, ext)) {
+      if (have.has(`${hit.line}:${hit.ruleId}`)) continue;
+      findings.push({
+        id: `${filename}-${hit.ruleId}-${hit.line}-${findings.length}`,
+        file: filename,
+        severity: hit.severity,
+        category: hit.category,
+        ruleId: hit.ruleId,
+        line: hit.line,
+        message: hit.message,
+        remediation: hit.remediation,
+        snippet: hit.snippet,
+        trace: hit.trace,
+      });
+    }
+  }
 
   // Request-input variable tracking; skip lines a line rule already reported.
   const taint = precomputedTaint ?? analyzeRequestTaintFull(code, ext);
