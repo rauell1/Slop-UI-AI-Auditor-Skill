@@ -195,6 +195,14 @@ python3 scripts/embed_rules.py
 
 # Python unit tests (cross-file taint, audit regressions, rules sync, SARIF, baselines, inline ignore, watch cache, --jobs)
 python3 -m unittest discover -s skills/slop-ui-ai-auditor/tests -v
+
+# Browser exports (JSON, SARIF, baseline) must equal the CLI output for every fixture
+npx tsx scripts/export-parity.ts
+
+# Real-world corpus: findings per rule on pinned NodeGoat, DVNA, Express and Flask commits
+python3 scripts/update_corpus_snapshot.py --check
+# ...and after an intended change in results, refresh tests/corpus/expected.json
+python3 scripts/update_corpus_snapshot.py
 ```
 
 `scan_slop.py` reads `rules/rules.json` from the skill folder. If you copy the script on its own, it

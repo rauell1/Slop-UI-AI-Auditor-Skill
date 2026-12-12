@@ -61,3 +61,17 @@ jobs:
       - run: diff -u /tmp/parity_py.txt /tmp/parity_ts.txt
       - name: Browser exports (JSON, SARIF, baseline) match the CLI
         run: npx tsx scripts/export-parity.ts
+
+  corpus:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: .corpus
+          key: corpus-${{ hashFiles('tests/corpus/corpus.json') }}
+      - name: Findings per rule on pinned real-world repositories match tests/corpus/expected.json
+        run: python3 scripts/update_corpus_snapshot.py --check
