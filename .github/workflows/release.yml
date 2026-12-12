@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Tag must match scan_slop.py --version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py --version | awk '{print $NF}')"
+          test "$TAG" = "v$version" || { echo "::error::tag $TAG does not match scan_slop.py version $version"; exit 1; }
+
+      - name: Build the skill ZIP (same files as the workbench download)
+        run: python3 scripts/build_skill_zip.py --output dist/slop-ui-ai-auditor.zip
+
+      - name: Release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          version = os.environ["TAG"].lstrip("v")
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|^\[[^\]]+\]: |\Z)", text, re.S | re.M)
+          if not m:
+              raise SystemExit(f"CHANGELOG.md has no section for {version}")
+          open("release-notes.md", "w", encoding="utf-8").write(m.group(1).strip() + "\n")
+          PY
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/slop-ui-ai-auditor.zip --title "$TAG" --notes-file release-notes.md --verify-tag

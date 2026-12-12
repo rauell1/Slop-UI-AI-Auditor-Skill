@@ -91,7 +91,7 @@ For CI Pull Request gates, pass `--fail-on high` (or `critical`), optional
 `--changed-since <git-ref>` to report only findings in files changed since that
 ref (taint analysis still reads the whole repository; exit code 2 when git or
 the ref is unavailable), and `--jobs N` for multi-process scanning on large
-repositories. The repository root also ships `action.yml`, a composite GitHub
+repositories. `--version` prints the scanner version. The repository root also ships `action.yml`, a composite GitHub
 Action (`uses: rauell1/Slop-UI-AI-Auditor-Skill@v1`) that wraps these flags. Inline suppressions require
 a non-empty reason: `// slop-ignore: <rule-id> <reason>` (JS/TS) or
 `# slop-ignore: <rule-id> <reason>` (Python).

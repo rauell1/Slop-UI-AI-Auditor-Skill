@@ -7,12 +7,14 @@ for the `slop-ui-ai-auditor` Agent Skill.
 Zero third-party dependencies (Python 3.8+ standard library only).
 
 Usage:
+    python3 scan_slop.py --version
     python3 scan_slop.py [repo_root]
         [--format markdown|json|sarif]
         [--output <path>]
         [--fail-on none|critical|high|medium|low]
         [--exclude <glob>]...
         [--baseline <path>] [--write-baseline <path>]
+        [--changed-since <git-ref>]
         [--jobs N]
         [--watch] [--interval 2.0]
         [--max-findings 250]
@@ -38,6 +40,9 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Pattern, Set, Tuple
+
+# Release version; kept equal to package.json "version" (checked by tests/test_version.py).
+VERSION = "1.1.0"
 
 IGNORED_DIRS = {
     ".git",
@@ -4069,6 +4074,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Deterministic security, API vulnerability, AI-slop, performance/SEO, and UI/UX pre-scanner."
     )
+    parser.add_argument("--version", action="version", version=f"slop-ui-ai-auditor scan_slop.py {VERSION}")
     parser.add_argument("repo_root", nargs="?", default=".", help="Path to target repository root")
     parser.add_argument(
         "--format",

@@ -61,6 +61,8 @@ jobs:
       - run: diff -u /tmp/parity_py.txt /tmp/parity_ts.txt
       - name: Browser exports (JSON, SARIF, baseline) match the CLI
         run: npx tsx scripts/export-parity.ts
+      - name: docs/RULES.md is generated from rules.json and up to date
+        run: python3 scripts/generate_rules_doc.py --check
 
   corpus:
     runs-on: ubuntu-latest

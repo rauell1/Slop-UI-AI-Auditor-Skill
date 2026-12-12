@@ -108,6 +108,9 @@ python3 skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py --scale-files 500
 node skills/slop-ui-ai-auditor/scripts/verify_runtime.mjs http://localhost:3000
 ```
 
+Every rule is documented in [docs/RULES.md](docs/RULES.md), and changes are listed in [CHANGELOG.md](CHANGELOG.md).
+Pushing a `v*` tag that matches `scan_slop.py --version` publishes a GitHub Release with the skill ZIP attached.
+
 ### Reusable GitHub Action
 
 Other repositories can run the scanner with one step. The action sets up Python, scans, uploads SARIF to code scanning and then applies the severity gate. On `pull_request` events it reports only findings in changed files (the base SHA is used by default).
@@ -198,6 +201,12 @@ python3 -m unittest discover -s skills/slop-ui-ai-auditor/tests -v
 
 # Browser exports (JSON, SARIF, baseline) must equal the CLI output for every fixture
 npx tsx scripts/export-parity.ts
+
+# Regenerate docs/RULES.md (every rule with severity, examples and fix) after changing rules.json or fixtures
+python3 scripts/generate_rules_doc.py
+
+# Build the release ZIP (same files as the workbench "Download Skill" button)
+python3 scripts/build_skill_zip.py
 
 # Real-world corpus: findings per rule on pinned NodeGoat, DVNA, Express and Flask commits
 python3 scripts/update_corpus_snapshot.py --check
