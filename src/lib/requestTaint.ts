@@ -41,6 +41,8 @@ interface TaintSink {
   skipIf?: RegExp;
   skipIfRaw?: RegExp;
   extraSanitizer?: RegExp;
+  /** The sink is ignored in a file whose text matches this (for example an ORM import for `session.get`). */
+  skipIfFile?: RegExp;
 }
 
 export const TAINT_JS_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
@@ -324,6 +326,8 @@ interface JsonTaintSink {
   skip_if_raw_flags?: string;
   extra_sanitizer?: string;
   extra_sanitizer_flags?: string;
+  skip_if_file?: string;
+  skip_if_file_flags?: string;
 }
 
 const NOSQL_COERCE_RE = new RegExp(rulesJson.shared_patterns.nosql_coerce_js);
@@ -348,6 +352,7 @@ function buildTaintSinks(entries: JsonTaintSink[]): TaintSink[] {
       extraSanitizer: entry.extra_sanitizer
         ? new RegExp(entry.extra_sanitizer, entry.extra_sanitizer_flags ?? '')
         : undefined,
+      skipIfFile: entry.skip_if_file ? new RegExp(entry.skip_if_file, entry.skip_if_file_flags ?? '') : undefined,
     };
   });
 }
@@ -615,9 +620,13 @@ function splitJsStatements(ln: string): [number, string][] {
 }
 
 /** Blank sanitizer calls (and their arguments) so values they wrap do not count as tainted. */
+// Unary plus coerces to a number in JS (`findOne(+id)`), so the value can no longer carry an object or a path.
+const UNARY_PLUS_RE = /(^|[(,=[:?])(\s*\+(?!\+)\s*[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)/g;
+
 function stripSanitized(expr: string, extra?: RegExp): string {
   const patterns = extra ? [SANITIZER_RE, extra] : [SANITIZER_RE];
   let cur = expr;
+  if (cur.includes('+')) cur = cur.replace(UNARY_PLUS_RE, (_m, pre: string, body: string) => pre + ' '.repeat(body.length));
   for (const pat of patterns) {
     const re = new RegExp(pat.source, 'g');
     if (!re.test(cur)) continue;
@@ -1652,7 +1661,9 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
 
   const run = (mod: Module, start: number, end: number, initial: Map<string, Taint>, inFunction: boolean) => {
     const { python, code, codeLines, lineStarts, lines, content } = mod;
-    const sinks = python ? PY_TAINT_SINKS : JS_TAINT_SINKS;
+    const sinks = (python ? PY_TAINT_SINKS : JS_TAINT_SINKS).filter(
+      (sk) => !sk.skipIfFile || !sk.skipIfFile.test(content),
+    );
     const tainted = new Map(initial);
     const nosqlSafeVars = new Set<string>();
     const instances = new Map<string, string>();

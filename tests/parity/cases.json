@@ -757,5 +757,35 @@
     "files": {
       "src/routes/BioSafe.svelte": "<script>\n  import { page } from '$app/stores';\n  $: bio = $page.url.searchParams.get('bio');\n</script>\n\n<div>{bio}</div>\n"
     }
+  },
+  {
+    "name": "r4-safe-eval-method",
+    "files": {
+      "app/smartif.py": "class Operator:\n    def eval(self, context):\n        return self.first.eval(context)\n\n\ndef check(condition, context):\n    match = condition.eval(context)\n    return match\n"
+    }
+  },
+  {
+    "name": "r4-safe-orm-session",
+    "files": {
+      "app/heroes.py": "from fastapi import FastAPI\nfrom sqlmodel import Session, select\n\napp = FastAPI()\n\n\n@app.delete(\"/heroes/{hero_id}\")\ndef delete_hero(hero_id: int, session: Session):\n    hero = session.get(Hero, hero_id)\n    session.delete(hero)\n    session.commit()\n    return {\"ok\": True}\n"
+    }
+  },
+  {
+    "name": "r4-http-session-catch",
+    "files": {
+      "app/proxy.py": "import requests\nfrom flask import request\n\nhttp_session = requests.Session()\n\n\ndef proxy():\n    target = request.args[\"u\"]\n    return http_session.get(target, timeout=5).text\n"
+    }
+  },
+  {
+    "name": "r4-safe-unary-plus-id",
+    "files": {
+      "src/dogs.controller.ts": "@Controller('dogs')\nexport class DogsController {\n  constructor(private readonly dogs: DogsService) {}\n\n  @Get(':id')\n  findOne(@Param('id') id: string) {\n    return this.dogs.findOne(+id);\n  }\n}\n\nexport function byId(req: any, res: any) {\n  return Dog.findOne(+req.params.id).then((d: any) => res.json(d));\n}\n"
+    }
+  },
+  {
+    "name": "r4-nosql-raw-id-catch",
+    "files": {
+      "src/dogs.route.ts": "export function byName(req: any, res: any) {\n  const filter = req.body.filter;\n  return Dog.findOne(filter).then((d: any) => res.json(d));\n}\n"
+    }
   }
 ]

@@ -16,6 +16,8 @@ import scan_slop  # noqa: E402
 
 
 EXPECTED_RULES = {
+    "r4-http-session-catch": "ssrf-user-controlled-url",
+    "r4-nosql-raw-id-catch": "nosql-injection-user-input",
     "es-named-catch": "ssrf-user-controlled-url",
     "es-namespace-catch": "ssrf-user-controlled-url",
     "es-aliased-catch": "ssrf-user-controlled-url",

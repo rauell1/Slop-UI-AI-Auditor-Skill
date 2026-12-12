@@ -108,7 +108,7 @@
       "category": "Security & API",
       "message": "Dynamic eval or shell execution sink detected; verify zero untrusted input reaches it",
       "remediation": "Avoid `eval`/`new Function` and shell execution; if invoking binaries, pass argument arrays with strict allowlists.",
-      "pattern": "(?:\\beval\\s*\\(|\\bnew\\s+Function\\s*\\(|\\bexecSync\\s*\\(|\\bchild_process\\b[^\\n]*\\bexec\\s*\\(|\\bos\\.system\\s*\\(|shell\\s*=\\s*True\\b)",
+      "pattern": "(?:(?<!def )(?<!function )(?:\\bmath(?:js)?\\.|(?<![\\w$.]))eval\\s*\\(|\\bnew\\s+Function\\s*\\(|\\bexecSync\\s*\\(|\\bchild_process\\b[^\\n]*\\bexec\\s*\\(|\\bos\\.system\\s*\\(|shell\\s*=\\s*True\\b)",
       "flags": "",
       "extensions": [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"],
       "hints": ["eval(", "eval ", "new Function", "execSync", "child_process", "os.system", "shell"],
@@ -487,10 +487,22 @@
         "category": "Security & API",
         "message": "Outbound request URL comes from request input{via} (SSRF); validate scheme and host against an allowlist",
         "remediation": "Parse the URL, allow only `https:`, check the host against an allowlist, and block private/link-local IP ranges.",
-        "pattern": "(?<![\\w.])(?:requests\\.(?:get|post|put|patch|delete|head|request)|httpx\\.(?:get|post|put|patch|delete|head|request)|(?:urllib\\.request\\.)?urlopen|\\w*session\\.(?:get|post|put|delete|request))\\s*\\(",
+        "pattern": "(?<![\\w.])(?:requests\\.(?:get|post|put|patch|delete|head|request)|httpx\\.(?:get|post|put|patch|delete|head|request)|(?:urllib\\.request\\.)?urlopen)\\s*\\(",
         "flags": "",
         "first_arg_only": true,
         "until_eol": false
+      },
+      {
+        "rule_id": "ssrf-user-controlled-url",
+        "severity": "Critical",
+        "category": "Security & API",
+        "message": "Outbound request URL comes from request input{via} (SSRF); validate scheme and host against an allowlist",
+        "remediation": "Parse the URL, allow only `https:`, check the host against an allowlist, and block private/link-local IP ranges.",
+        "pattern": "(?<![\\w.])\\w*session\\.(?:get|post|put|patch|delete|head|request)\\s*\\(",
+        "flags": "",
+        "first_arg_only": true,
+        "until_eol": false,
+        "skip_if_file": "\\b(?:sqlalchemy|sqlmodel|flask_sqlalchemy|SQLModel|sessionmaker|AsyncSession|django\\.db)\\b"
       },
       {
         "rule_id": "path-traversal-user-input",
