@@ -144,7 +144,7 @@
       "category": "Security & API",
       "message": "Raw HTML injection sink found; verify strict sanitization (especially for AI/user content)",
       "remediation": "Render safe native components or sanitize untrusted HTML/Markdown with a vetted sanitizer before injection.",
-      "pattern": "(?:dangerouslySetInnerHTML|v-html\\s*=|\\{@html\\b|innerHTML\\s*=|document\\.write\\s*\\()",
+      "pattern": "(?![^\\n]*\\b(?:DOMPurify\\.sanitize|sanitizeHtml|sanitizeHTML|filterXSS)\\s*\\()(?:dangerouslySetInnerHTML|v-html\\s*=|\\{@html\\b|innerHTML\\s*=|document\\.write\\s*\\()",
       "flags": "",
       "hints": ["dangerouslySetInnerHTML", "v-html", "{@html", "innerHTML", "document.write"],
       "hints_ignore_case": false

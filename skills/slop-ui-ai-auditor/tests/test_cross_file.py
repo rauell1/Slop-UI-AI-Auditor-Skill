@@ -16,6 +16,8 @@ import scan_slop  # noqa: E402
 
 
 EXPECTED_RULES = {
+    "r4-django-cbv-catch": "ssrf-user-controlled-url",
+    "r4-flask-view-args-catch": "path-traversal-user-input",
     "r4-go-branch-reassign-catch": "xss-user-input",
     "r4-go-sql-concat-catch": "sql-injection-user-input",
     "r4-go-gin-ssrf-catch": "ssrf-user-controlled-url",

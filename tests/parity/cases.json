@@ -907,5 +907,53 @@
     "files": {
       "api/search_safe.go": "package api\n\nfunc Search(w http.ResponseWriter, r *http.Request) {\n\tterm := r.FormValue(\"term\")\n\tlog.Println(term)\n\tterm = \"sqli\"\n\tmsg := fmt.Sprintf(\"<b>%s</b> not found\", term)\n\trender(w, template.HTML(msg))\n}\n"
     }
+  },
+  {
+    "name": "r4-secret-env-safe",
+    "files": {
+      "src/supabase.ts": "export const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;\nexport const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;\n"
+    }
+  },
+  {
+    "name": "r4-jwt-fallback-safe",
+    "files": {
+      "server/auth_required.ts": "const secret = process.env.JWT_SECRET;\nif (!secret) {\n  throw new Error('JWT_SECRET must be set');\n}\nexport const JWT_SECRET = secret;\n"
+    }
+  },
+  {
+    "name": "r4-xss-html-safe",
+    "files": {
+      "src/AnswerSafe.tsx": "import DOMPurify from 'dompurify';\n\nexport function Answer({ html }: { html: string }) {\n  return <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html) }} />;\n}\n"
+    }
+  },
+  {
+    "name": "r4-localstorage-jwt-safe",
+    "files": {
+      "src/theme.ts": "export function saveTheme(theme: 'light' | 'dark') {\n  localStorage.setItem('theme', theme);\n}\n"
+    }
+  },
+  {
+    "name": "r4-class-field-scope-safe",
+    "files": {
+      "server/clients.ts": "export class Incoming {\n  constructor(req: any) {\n    this.url = req.query.u;\n  }\n}\n\nexport class Health {\n  constructor() {\n    this.url = 'https://status.example.com';\n  }\n  run() {\n    return fetch(this.url, { signal: AbortSignal.timeout(5000) });\n  }\n}\n"
+    }
+  },
+  {
+    "name": "r4-django-cbv-catch",
+    "files": {
+      "app/views.py": "import requests\nfrom django.views import View\n\n\nclass Proxy(View):\n    def get(self, request, *args, **kwargs):\n        target = self.request.GET[\"u\"]\n        return requests.get(target, timeout=5)\n"
+    }
+  },
+  {
+    "name": "r4-django-cbv-safe",
+    "files": {
+      "app/views_safe.py": "import os\nfrom django.views import View\n\n\nclass Files(View):\n    def get(self, request, *args, **kwargs):\n        name = os.path.basename(self.kwargs[\"name\"])\n        return open(\"/srv/files/\" + name).read()\n"
+    }
+  },
+  {
+    "name": "r4-flask-view-args-catch",
+    "files": {
+      "app/files.py": "from flask import request\n\n\ndef download():\n    name = request.view_args[\"name\"]\n    return open(\"/srv/files/\" + name).read()\n"
+    }
   }
 ]

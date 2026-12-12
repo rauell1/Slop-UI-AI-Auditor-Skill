@@ -76,9 +76,10 @@ function sfcPrepare(content: string): { code: string; sinks: [number, string][] 
 }
 
 export const REQUEST_SOURCE_RE = new RegExp(
-  String.raw`(?<![\w$.])(?:req|request|ctx(?:\.request)?)\s*\.\s*` +
+  String.raw`(?<![\w$.])(?:self\s*\.\s*request|req|request|ctx(?:\.request)?)\s*\.\s*` +
     String.raw`(?:query|params|body|headers|header|cookies|args|form|formData|values|json|files|data|GET|POST|FILES|COOKIES|META|` +
-    String.raw`get_json|query_params|path_params|get|ip|originalUrl|url|nextUrl)\b` +
+    String.raw`get_json|query_params|path_params|view_args|get|ip|originalUrl|url|nextUrl)\b` +
+    String.raw`|(?<![\w$.])self\s*\.\s*kwargs\b` +
     String.raw`|(?<![\w$.])event\s*(?:\.(?:body|queryStringParameters|pathParameters|headers)\b` +
     String.raw`|\[\s*["'](?:body|queryStringParameters|pathParameters|headers)["']\s*\]` +
     String.raw`|\.get\s*\(\s*["'](?:body|queryStringParameters|pathParameters|headers)["'])` +
@@ -104,9 +105,10 @@ const FASTAPI_SKIP_PARAMS = new Set(['self', 'cls', 'request', 'response', 'back
 const FASTAPI_SKIP_TYPES = new Set(['Request', 'Response', 'BackgroundTasks', 'Session', 'AsyncSession', 'WebSocket']);
 const REQ_IP_RE = /(?<![\w$.])(?:req|request)\.ip\b/;
 const NON_IP_SOURCE_RE = new RegExp(
-  String.raw`(?<![\w$.])(?:req|request|ctx(?:\.request)?)\s*\.\s*` +
+  String.raw`(?<![\w$.])(?:self\s*\.\s*request|req|request|ctx(?:\.request)?)\s*\.\s*` +
     String.raw`(?:query|params|body|headers|header|cookies|args|form|formData|values|json|files|data|GET|POST|FILES|COOKIES|META|` +
-    String.raw`get_json|query_params|path_params|get|originalUrl|url|nextUrl)\b` +
+    String.raw`get_json|query_params|path_params|view_args|get|originalUrl|url|nextUrl)\b` +
+    String.raw`|(?<![\w$.])self\s*\.\s*kwargs\b` +
     String.raw`|(?<![\w$.])event\s*(?:\.(?:body|queryStringParameters|pathParameters|headers)\b` +
     String.raw`|\[\s*["'](?:body|queryStringParameters|pathParameters|headers)["']\s*\]` +
     String.raw`|\.get\s*\(\s*["'](?:body|queryStringParameters|pathParameters|headers)["'])` +
@@ -158,6 +160,68 @@ const JS_ROUTER_PARAM_RE =
 // Instance fields written from request input (`this.url = req.query.u`, `self.url = request.args['u']`).
 const FIELD_WRITE_RE = /^\s*(?:this|self)\s*\.\s*([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=(?![=>])([\s\S]*)$/;
 const FIELD_READ_RE = /(?<![\w$.])(?:this|self)\s*\.\s*([A-Za-z_$][\w$]*)/g;
+const CLASS_DECL_JS_RE = /(?<![\w$.])class\s+[A-Za-z_$][\w$]*[^{]*\{/g;
+const CLASS_DECL_PY_RE = /^(\s*)class\s+\w+/;
+
+/** (first, last) line index of every class body, so `this.x` / `self.x` taint stays inside its class. */
+function classSpans(codeLines: string[], python: boolean): [number, number][] {
+  const spans: [number, number][] = [];
+  if (python) {
+    codeLines.forEach((ln, i) => {
+      const m = CLASS_DECL_PY_RE.exec(ln);
+      if (!m) return;
+      const ind = m[1].length;
+      let end = i;
+      for (let j = i + 1; j < codeLines.length; j += 1) {
+        const t = codeLines[j];
+        if (!t.trim()) continue;
+        if (t.length - t.trimStart().length <= ind) break;
+        end = j;
+      }
+      spans.push([i, end]);
+    });
+    return spans;
+  }
+  codeLines.forEach((ln, i) => {
+    for (const m of ln.matchAll(CLASS_DECL_JS_RE)) {
+      let depth = 0;
+      let end = -1;
+      let j = i;
+      let k = (m.index ?? 0) + m[0].length - 1;
+      while (j < codeLines.length && end < 0) {
+        const row = codeLines[j];
+        while (k < row.length) {
+          if (row[k] === '{') depth += 1;
+          else if (row[k] === '}') {
+            depth -= 1;
+            if (depth === 0) {
+              end = j;
+              break;
+            }
+          }
+          k += 1;
+        }
+        j += 1;
+        k = 0;
+      }
+      spans.push([i, end >= 0 ? end : codeLines.length - 1]);
+    }
+  });
+  return spans;
+}
+
+/** Index of the innermost class span containing line `idx`, or -1 outside any class. */
+function classAt(spans: [number, number][], idx: number): number {
+  let best = -1;
+  let bestStart = -1;
+  spans.forEach(([start, end], n) => {
+    if (start <= idx && idx <= end && start >= bestStart) {
+      best = n;
+      bestStart = start;
+    }
+  });
+  return best;
+}
 const SPREAD_RE = /\.\.\.(?=[A-Za-z_$])/g;
 
 const isIdentChar = (c: string): boolean => /[A-Za-z0-9_$.]/.test(c);
@@ -1657,7 +1721,8 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
 
   const summaries = new Map<FuncKey, FuncSummary>();
   const cleared = new Map<string, Set<string>>();
-  const fieldsByRel = new Map<string, Map<string, number>>();
+  // Per module: tainted fields keyed "<class index>:<field>", and the class spans used for the index.
+  const fieldsByRel = new Map<string, { fields: Map<string, number>; spans: [number, number][] }>();
 
   const run = (mod: Module, start: number, end: number, initial: Map<string, Taint>, inFunction: boolean) => {
     const { python, code, codeLines, lineStarts, lines, content } = mod;
@@ -1671,22 +1736,28 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
     const wrapperOf = new Map<string, string>();
     const validatedVars = new Set<string>();
     const sourceLineOf = new Map<string, number>();
-    let taintedFields = fieldsByRel.get(mod.rel);
-    if (!taintedFields) {
-      taintedFields = new Map<string, number>();
+    let fieldEntry = fieldsByRel.get(mod.rel);
+    if (!fieldEntry) {
+      const fields = new Map<string, number>();
+      let spans: [number, number][] = [];
       if (mod.code.includes('this') || mod.code.includes('self')) {
         mod.codeLines.forEach((fLn, fIdx) => {
           const stmts: [number, string][] = mod.python ? [[0, fLn]] : splitJsStatements(fLn);
           for (const [, fStmt] of stmts) {
             const fwm = FIELD_WRITE_RE.exec(fStmt);
-            if (fwm && REQUEST_SOURCE_RE.test(stripSanitized(fwm[2])) && !taintedFields!.has(fwm[1])) {
-              taintedFields!.set(fwm[1], fIdx + 1);
+            if (fwm && REQUEST_SOURCE_RE.test(stripSanitized(fwm[2]))) {
+              if (!spans.length && !fields.size) spans = classSpans(mod.codeLines, mod.python);
+              const key = `${classAt(spans, fIdx)}:${fwm[1]}`;
+              if (!fields.has(key)) fields.set(key, fIdx + 1);
             }
           }
         });
       }
-      fieldsByRel.set(mod.rel, taintedFields);
+      fieldEntry = { fields, spans };
+      fieldsByRel.set(mod.rel, fieldEntry);
     }
+    const taintedFields = fieldEntry.fields;
+    const fieldClassSpans = fieldEntry.spans;
     const hits: RawHit[] = [];
     const returned = new Set<number | null>();
     let returnLine = 0;
@@ -1776,8 +1847,9 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
         }
       }
       if (taintedFields.size && (expr.includes('this') || expr.includes('self'))) {
+        const clsHere = classAt(fieldClassSpans, curLine - 1);
         for (const fm of expr.matchAll(FIELD_READ_RE)) {
-          const fLine = taintedFields.get(fm[1]);
+          const fLine = taintedFields.get(`${clsHere}:${fm[1]}`);
           if (fLine === undefined) continue;
           found.push({
             via: ` via field \`${fm[1]}\` (set from request input on line ${fLine})`,
