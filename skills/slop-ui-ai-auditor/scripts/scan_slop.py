@@ -30,6 +30,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import zlib
@@ -3545,15 +3546,7 @@ def write_baseline(path: Path, findings: List[Dict[str, object]]) -> None:
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-def apply_baseline_filter(report: Dict[str, object], baseline_fps: Set[Tuple[str, str, str]]) -> int:
-    findings = list(report["findings"])
-    kept = []
-    suppressed = 0
-    for item in findings:
-        if baseline_fingerprint(item) in baseline_fps:
-            suppressed += 1
-        else:
-            kept.append(item)
+def _recount(report: Dict[str, object], kept: List[Dict[str, object]]) -> None:
     report["findings"] = kept
     counts = Counter(str(item["severity"]) for item in kept)
     summary = report["summary"]
@@ -3564,8 +3557,49 @@ def apply_baseline_filter(report: Dict[str, object], baseline_fps: Set[Tuple[str
         "Medium": counts.get("Medium", 0),
         "Low": counts.get("Low", 0),
     }
-    summary["baseline_suppressed"] = suppressed
+
+
+def apply_baseline_filter(report: Dict[str, object], baseline_fps: Set[Tuple[str, str, str]]) -> int:
+    kept = [item for item in report["findings"] if baseline_fingerprint(item) not in baseline_fps]
+    suppressed = len(report["findings"]) - len(kept)
+    _recount(report, kept)
+    report["summary"]["baseline_suppressed"] = suppressed
     return suppressed
+
+
+def changed_files_since(root: Path, ref: str) -> Set[str]:
+    """Files (relative to `root`, POSIX style) changed between `ref` and HEAD. Raises RuntimeError with a message."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "diff", "--name-only", "--relative", f"{ref}...HEAD"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise RuntimeError(f"git is not available ({exc}); --changed-since needs git on PATH") from exc
+    if proc.returncode != 0:
+        detail = proc.stderr.strip().splitlines()[0] if proc.stderr.strip() else f"exit code {proc.returncode}"
+        raise RuntimeError(f"cannot diff against `{ref}`: {detail} (is the ref fetched? try `git fetch origin {ref}`)")
+    return {_posix_norm(line.strip()) for line in proc.stdout.splitlines() if line.strip()}
+
+
+def apply_changed_filter(report: Dict[str, object], changed: Set[str], ref: str) -> int:
+    """Keep findings in changed files. A taint finding is also kept when any step of its trace (source, call,
+    return) is in a changed file, so a new call from changed code into an unchanged helper is still reported.
+    The analysis itself always reads the whole tree."""
+
+    def touched(item: Dict[str, object]) -> bool:
+        if _posix_norm(str(item["file"])) in changed:
+            return True
+        return any(_posix_norm(str(step.get("file", ""))) in changed for step in (item.get("trace") or []))
+
+    kept = [item for item in report["findings"] if touched(item)]
+    dropped = len(report["findings"]) - len(kept)
+    _recount(report, kept)
+    report["summary"]["changed_since"] = {"ref": ref, "changed_files": len(changed), "unchanged_suppressed": dropped}
+    return dropped
 
 
 def scan_repository(
@@ -3873,6 +3907,12 @@ def format_markdown(report: Dict[str, object]) -> str:
         lines.append(f"- **Inline Suppressions:** {summary['suppressed_count']}")
     if summary.get("baseline_suppressed", 0):
         lines.append(f"- **Baseline Suppressed:** {summary['baseline_suppressed']}")
+    if summary.get("changed_since"):
+        cs = summary["changed_since"]
+        lines.append(
+            f"- **Changed Since `{cs['ref']}`:** {cs['changed_files']} files changed, "
+            f"{cs['unchanged_suppressed']} findings in unchanged files hidden"
+        )
     lines.extend(["", "## 3. Prioritized Leads"])
 
     if not findings:
@@ -4064,6 +4104,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Write current findings to a baseline JSON file keyed by (rule_id, file, snippet hash)",
     )
     parser.add_argument(
+        "--changed-since",
+        default="",
+        metavar="GIT_REF",
+        help="Only report findings in files changed between GIT_REF and HEAD (git diff GIT_REF...HEAD); "
+        "the analysis still reads the whole repository",
+    )
+    parser.add_argument(
         "--jobs",
         type=int,
         default=1,
@@ -4104,6 +4151,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 2
         baseline_fps = load_baseline(bp)
 
+    changed: Optional[Set[str]] = None
+    if args.changed_since:
+        if args.watch:
+            print("Error: --changed-since cannot be combined with --watch", file=sys.stderr)
+            return 2
+        try:
+            changed = changed_files_since(root, args.changed_since)
+        except RuntimeError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+
     if args.watch:
         return run_watch_loop(
             root,
@@ -4120,6 +4178,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         write_baseline(Path(args.write_baseline), report["findings"])
     if baseline_fps is not None:
         apply_baseline_filter(report, baseline_fps)
+    if changed is not None:
+        apply_changed_filter(report, changed, args.changed_since)
 
     if args.format == "json":
         rendered = json.dumps(report, indent=2)

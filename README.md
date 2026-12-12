@@ -94,6 +94,10 @@ python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --baseline .slop-baseli
 # CI/CD Pull Request gate with multi-process scanning (honors .slopignore and inline slop-ignore)
 python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --format markdown --fail-on high --jobs 4 --exclude 'tests/fixtures/*'
 
+# Pull request mode: report only findings in files changed since a git ref
+# (taint analysis still reads the whole repository, so a new call into an unchanged helper is reported)
+python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --changed-since origin/main --fail-on high
+
 # Real-time watch mode (incremental per-file & reverse-importer cache with +new / -resolved deltas)
 python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --watch --interval 2
 
@@ -103,6 +107,42 @@ python3 skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py --scale-files 500
 # Live runtime verification (HTTP security headers, SEO, TTFB, optional Playwright overflow)
 node skills/slop-ui-ai-auditor/scripts/verify_runtime.mjs http://localhost:3000
 ```
+
+### Reusable GitHub Action
+
+Other repositories can run the scanner with one step. The action sets up Python, scans, uploads SARIF to code scanning and then applies the severity gate. On `pull_request` events it reports only findings in changed files (the base SHA is used by default).
+
+```yaml
+name: Slop audit
+on: [pull_request]
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: rauell1/Slop-UI-AI-Auditor-Skill@v1
+        with:
+          path: .
+          fail-on: high
+          # baseline: .slop-baseline.json
+          # changed-since: origin/main
+          upload-sarif: 'true'
+```
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `path` | `.` | Folder to scan |
+| `fail-on` | `high` | Fail when a finding meets or exceeds this severity (`none`, `critical`, `high`, `medium`, `low`) |
+| `baseline` | none | Baseline JSON from `--write-baseline`; its findings are not reported |
+| `changed-since` | pull request base SHA | Only report findings in files changed since this ref |
+| `upload-sarif` | `true` | Upload `slop.sarif` to code scanning (needs `security-events: write`) |
+
+The action also outputs `sarif-file` and `exit-code`. `.github/workflows/self-test.yml` runs it against `tests/action-fixture/` on every pull request.
 
 ### GitHub Code Scanning (SARIF Upload)
 
