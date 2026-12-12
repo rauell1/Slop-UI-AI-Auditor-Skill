@@ -66,7 +66,12 @@ export const apiKey = import.meta.env.VITE_STRIPE_SECRET;
 
 **Fixed example**
 
-No paired safe fixture yet.
+`src/supabase.ts` (A public NEXT_PUBLIC_ anon key that is meant for the browser must be ignored)
+
+````ts
+export const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+export const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+````
 
 ## code-eval-user-input
 
@@ -146,7 +151,15 @@ const secret = process.env.JWT_SECRET || 'dev-fallback-secret';
 
 **Fixed example**
 
-No paired safe fixture yet.
+`server/auth_required.ts` (A JWT secret read from the environment that throws when missing must be ignored)
+
+````ts
+const secret = process.env.JWT_SECRET;
+if (!secret) {
+  throw new Error('JWT_SECRET must be set');
+}
+export const JWT_SECRET = secret;
+````
 
 ## path-traversal-user-input
 
@@ -259,26 +272,32 @@ Use parameterized queries or prepared statements (`$1`, `?`, or `Prisma.sql`) in
 
 **Vulnerable example**
 
-`server/sql_route.ts` (Tainted request query flows through a variable into db.query())
+`api/users.go` (Go: a query string concatenated from a URL query value is SQL injection)
 
-````ts
-app.get('/users', async (req, res) => {
-  const id = req.query.id;
-  const queryText = id;
-  return db.query(queryText);
-});
+````
+package api
+
+func Users(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	rows, err := db.Query("SELECT * FROM users WHERE name = '" + name + "'")
+	_ = rows
+	_ = err
+}
 ````
 
 **Fixed example**
 
-`server/sql_safe.ts` (Parameterized SQL query and Prisma.sql tagged template must be ignored)
+`api/users_param.go` (Go: a parameterized query with the value as a separate argument must be ignored)
 
-````ts
-app.get('/users', async (req, res) => {
-  const id = req.query.id;
-  await db.query('SELECT * FROM users WHERE id = $1', [id]);
-  return prisma.$queryRawUnsafe(Prisma.sql`id = ${id}`);
-});
+````
+package api
+
+func Users(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	rows, err := db.Query("SELECT * FROM users WHERE name = $1", name)
+	_ = rows
+	_ = err
+}
 ````
 
 ## sql-string-interpolation
@@ -426,7 +445,15 @@ export function Answer({ html }: { html: string }) {
 
 **Fixed example**
 
-No paired safe fixture yet.
+`src/AnswerSafe.tsx` (dangerouslySetInnerHTML fed by DOMPurify.sanitize must be ignored)
+
+````tsx
+import DOMPurify from 'dompurify';
+
+export function Answer({ html }: { html: string }) {
+  return <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html) }} />;
+}
+````
 
 ## debug-mode-enabled
 
@@ -557,7 +584,13 @@ localStorage.setItem('auth_token', token);
 
 **Fixed example**
 
-No paired safe fixture yet.
+`src/theme.ts` (localStorage used for a theme preference must be ignored)
+
+````ts
+export function saveTheme(theme: 'light' | 'dark') {
+  localStorage.setItem('theme', theme);
+}
+````
 
 ## noop-handler
 
@@ -728,26 +761,35 @@ Escape untrusted text, sanitize HTML with `DOMPurify.sanitize()` / `html.escape(
 
 **Vulnerable example**
 
-`server/xss_route.ts` (Tainted request input built into HTML response via res.send())
+`api/search.go` (Go: a constant assigned inside an if branch does not clear the taint for the code after the branch)
 
-````ts
-app.get('/greet', (req, res) => {
-  const name = req.query.name;
-  res.send('<h1>Hello ' + name + '</h1>');
-});
+````
+package api
+
+func Search(w http.ResponseWriter, r *http.Request) {
+	term := r.FormValue("term")
+	if term == "sql injection" {
+		term = "sqli"
+	}
+	msg := fmt.Sprintf("<b>%s</b> not found", term)
+	render(w, template.HTML(msg))
+}
 ````
 
 **Fixed example**
 
-`server/xss_safe.ts` (JSON response, escapeHtml, and DOMPurify.sanitize must be ignored)
+`api/search_safe.go` (Go: a constant assigned at the same level replaces the request value and must be ignored)
 
-````ts
-app.get('/greet', (req, res) => {
-  const name = req.query.name;
-  res.json({ name });
-  res.send('<h1>' + escapeHtml(name) + '</h1>');
-  panel.innerHTML = DOMPurify.sanitize(req.query.bio);
-});
+````
+package api
+
+func Search(w http.ResponseWriter, r *http.Request) {
+	term := r.FormValue("term")
+	log.Println(term)
+	term = "sqli"
+	msg := fmt.Sprintf("<b>%s</b> not found", term)
+	render(w, template.HTML(msg))
+}
 ````
 
 ## browser-alert-dialog
@@ -908,7 +950,25 @@ app.post('/login', async (req, res) => {
 
 Replace mock fixtures with real data wiring and explicit empty/error states.
 
-No benchmark fixture yet.
+**Vulnerable example**
+
+`src/data.ts` (An upper-case FAKE_ constant shipped as data is still placeholder copy)
+
+````ts
+export const FAKE_USERS = [{ name: 'Jane Doe' }];
+````
+
+**Fixed example**
+
+`app/users.py` (A lower-case fake_ variable or function name in code is not user-visible placeholder copy and must be ignored)
+
+````python
+fake_users_db = {"alice": {"name": "Alice"}}
+
+
+def fake_hash(password: str) -> str:
+    return "hashed" + password
+````
 
 ## render-blocking-script
 

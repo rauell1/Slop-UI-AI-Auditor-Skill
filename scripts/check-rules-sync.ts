@@ -60,6 +60,36 @@ for (const lang of ['js', 'py'] as const) {
   });
 }
 
+interface LangTaintJson {
+  comment: string;
+  scope: string;
+  assign: string[];
+  param_sources?: string[];
+  sources: string;
+  sanitizers: string;
+  blank?: string[];
+  sinks: { rule_id: string; pattern: string; require_raw?: string }[];
+}
+const langTaint = (rulesJson as unknown as { lang_taint?: Record<string, LangTaintJson> }).lang_taint ?? {};
+const jsSinkIds = new Set(rulesJson.taint_sinks.js.map((entry) => entry.rule_id));
+let langSinkCount = 0;
+for (const [lang, cfg] of Object.entries(langTaint)) {
+  const add = (label: string, pattern: string) => checks.push({ label: `lang_taint.${lang}.${label}`, pattern, flags: '' });
+  add('comment', cfg.comment);
+  add('scope', cfg.scope);
+  add('sources', cfg.sources);
+  add('sanitizers', cfg.sanitizers);
+  cfg.assign.forEach((p, i) => add(`assign[${i}]`, p));
+  (cfg.param_sources ?? []).forEach((p, i) => add(`param_sources[${i}]`, p));
+  (cfg.blank ?? []).forEach((p, i) => add(`blank[${i}]`, p));
+  cfg.sinks.forEach((sink, i) => {
+    if (!jsSinkIds.has(sink.rule_id)) throw new Error(`lang_taint.${lang}.sinks[${i}] uses ${sink.rule_id}, which has no JS taint sink`);
+    add(`sinks[${i}:${sink.rule_id}].pattern`, sink.pattern);
+    if (sink.require_raw) add(`sinks[${i}:${sink.rule_id}].require_raw`, sink.require_raw);
+    langSinkCount += 1;
+  });
+}
+
 for (const check of checks) {
   if (PYTHON_NAMED_GROUP_RE.test(check.pattern)) {
     throw new Error(`${check.label} uses Python-only (?P<...>) syntax`);
@@ -96,5 +126,6 @@ if (JSON.stringify(LOADED_TAINT_RULE_IDS.py) !== JSON.stringify(expectedPySinks)
 console.log(
   `RULES_SYNC_OK: ${checks.length} regex patterns compiled in V8; ` +
     `${LOADED_LINE_RULE_IDS.length} line rules, ${LOADED_TAINT_RULE_IDS.js.length} JS sinks, ` +
-    `${LOADED_TAINT_RULE_IDS.py.length} Python sinks synced with rules.json.`,
+    `${LOADED_TAINT_RULE_IDS.py.length} Python sinks synced with rules.json; ` +
+    `${langSinkCount} sinks in ${Object.keys(langTaint).length} other languages.`,
 );

@@ -18,6 +18,7 @@ import {
   type TaintTraceStep,
 } from './requestTaint';
 import rulesJson from '../../skills/slop-ui-ai-auditor/rules/rules.json';
+import { analyzeLangTaint, langTaintSupports } from './langTaint';
 
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low';
 
@@ -224,6 +225,15 @@ export function extractInlineIgnores(lines: string[], content = ''): Map<number,
  * Scan one file. `precomputedTaint` carries this file's share of a multi-file request-input
  * analysis (see `scanProjectFiles`); without it the file is analyzed on its own.
  */
+/** Mirror of TEST_PATH_RE in scan_slop.py. */
+const TEST_PATH_RE =
+  /(?:^|\/)(?:tests?|__tests__|__mocks__|specs?|docs_src|examples?|fixtures?|testdata)\/|\.(?:spec|test)\.[A-Za-z0-9]+$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go)$/i;
+const TEST_CODE_NOTE = ' [test or example code]';
+
+export function isTestPath(path: string): boolean {
+  return TEST_PATH_RE.test(path.replace(/\\/g, '/'));
+}
+
 export function scanCodeSnippet(
   filename: string,
   code: string,
@@ -455,6 +465,26 @@ export function scanCodeSnippet(
     }
   });
 
+  // Go, PHP, Ruby, Java and Kotlin: same-function request-input taint (scan_slop.py analyze_lang_taint).
+  if (langTaintSupports(ext)) {
+    const have = new Set(findings.map((f) => `${f.line}:${f.ruleId}`));
+    for (const hit of analyzeLangTaint(filename, code, ext)) {
+      if (have.has(`${hit.line}:${hit.ruleId}`)) continue;
+      findings.push({
+        id: `${filename}-${hit.ruleId}-${hit.line}-${findings.length}`,
+        file: filename,
+        severity: hit.severity,
+        category: hit.category,
+        ruleId: hit.ruleId,
+        line: hit.line,
+        message: hit.message,
+        remediation: hit.remediation,
+        snippet: hit.snippet,
+        trace: hit.trace,
+      });
+    }
+  }
+
   // Request-input variable tracking; skip lines a line rule already reported.
   const taint = precomputedTaint ?? analyzeRequestTaintFull(code, ext);
   if (taint.cleared.size) {
@@ -486,6 +516,15 @@ export function scanCodeSnippet(
       snippet: (lines[hit.line - 1] ?? '').trim().slice(0, 120),
       trace: hit.trace && hit.trace.length ? hit.trace : undefined,
     });
+  }
+
+  // Test, example and fixture code: lowered to Low, as `scan_slop.py` does without --include-tests.
+  if (isTestPath(filename)) {
+    for (const f of findings) {
+      if (f.message.endsWith(TEST_CODE_NOTE)) continue;
+      f.severity = 'Low';
+      f.message += TEST_CODE_NOTE;
+    }
   }
 
   // Apply inline `// slop-ignore: <rule-id> <reason>` / `# slop-ignore: <rule-id> <reason>` suppressions

@@ -123,7 +123,7 @@ export const SKILL_FILES_META: SkillFileMeta[] = [
     language: 'json',
     summary:
       'Single source of truth for all 25 line rules and 28 JS/Python taint sink definitions loaded at startup by both scan_slop.py and the browser scanner.',
-    lines: 634,
+    lines: 892,
     bytes: 36058,
   },
   {
@@ -135,7 +135,7 @@ export const SKILL_FILES_META: SkillFileMeta[] = [
     language: 'python',
     summary:
       'Zero-dependency Python 3.8+ CLI loading rules/rules.json with stdlib AST checks, 12-sink cross-file taint tracking, SARIF 2.1.0, --baseline, inline slop-ignore, incremental --watch cache, --jobs N, --fail-on, and .slopignore.',
-    lines: 3860,
+    lines: 4682,
     bytes: 162770,
   },
   {
@@ -146,8 +146,8 @@ export const SKILL_FILES_META: SkillFileMeta[] = [
     role: 'Script',
     language: 'python',
     summary:
-      'Zero-dependency evaluation harness measuring Precision, Recall, and F1 across 156 must-catch/must-ignore fixtures plus synthetic 500-file and 3,000-file import-graph throughput benchmarking.',
-    lines: 1635,
+      'Zero-dependency evaluation harness measuring Precision, Recall, and F1 across 195 must-catch/must-ignore fixtures plus synthetic 500-file and 3,000-file import-graph throughput benchmarking.',
+    lines: 2205,
     bytes: 80583,
   },
   {

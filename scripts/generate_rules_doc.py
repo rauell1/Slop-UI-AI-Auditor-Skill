@@ -50,6 +50,7 @@ TWINS = {
     "guard-redirect-slash-only-js": "guard-redirect-relative-js",
     "guard-py-url-nonexit": "guard-py-url-allowlist",
     "taint-ssrf-var": "safe-taint-sanitized",
+    "slop-fake-constant": "safe-fake-variable",
 }
 
 

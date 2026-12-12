@@ -16,6 +16,20 @@ import scan_slop  # noqa: E402
 
 
 EXPECTED_RULES = {
+    "r4-django-cbv-catch": "ssrf-user-controlled-url",
+    "r4-flask-view-args-catch": "path-traversal-user-input",
+    "r4-go-branch-reassign-catch": "xss-user-input",
+    "r4-go-sql-concat-catch": "sql-injection-user-input",
+    "r4-go-gin-ssrf-catch": "ssrf-user-controlled-url",
+    "r4-go-exec-command-catch": "shell-command-interpolation",
+    "r4-php-sql-concat-catch": "sql-injection-user-input",
+    "r4-php-echo-xss-catch": "xss-user-input",
+    "r4-ruby-where-interp-catch": "sql-injection-user-input",
+    "r4-ruby-redirect-params-catch": "open-redirect-user-input",
+    "r4-java-sql-concat-catch": "sql-injection-user-input",
+    "r4-kotlin-path-file-catch": "path-traversal-user-input",
+    "r4-http-session-catch": "ssrf-user-controlled-url",
+    "r4-nosql-raw-id-catch": "nosql-injection-user-input",
     "es-named-catch": "ssrf-user-controlled-url",
     "es-namespace-catch": "ssrf-user-controlled-url",
     "es-aliased-catch": "ssrf-user-controlled-url",

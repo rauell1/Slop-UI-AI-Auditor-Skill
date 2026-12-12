@@ -757,5 +757,203 @@
     "files": {
       "src/routes/BioSafe.svelte": "<script>\n  import { page } from '$app/stores';\n  $: bio = $page.url.searchParams.get('bio');\n</script>\n\n<div>{bio}</div>\n"
     }
+  },
+  {
+    "name": "r4-safe-eval-method",
+    "files": {
+      "app/smartif.py": "class Operator:\n    def eval(self, context):\n        return self.first.eval(context)\n\n\ndef check(condition, context):\n    match = condition.eval(context)\n    return match\n"
+    }
+  },
+  {
+    "name": "r4-safe-orm-session",
+    "files": {
+      "app/heroes.py": "from fastapi import FastAPI\nfrom sqlmodel import Session, select\n\napp = FastAPI()\n\n\n@app.delete(\"/heroes/{hero_id}\")\ndef delete_hero(hero_id: int, session: Session):\n    hero = session.get(Hero, hero_id)\n    session.delete(hero)\n    session.commit()\n    return {\"ok\": True}\n"
+    }
+  },
+  {
+    "name": "r4-http-session-catch",
+    "files": {
+      "app/proxy.py": "import requests\nfrom flask import request\n\nhttp_session = requests.Session()\n\n\ndef proxy():\n    target = request.args[\"u\"]\n    return http_session.get(target, timeout=5).text\n"
+    }
+  },
+  {
+    "name": "r4-safe-unary-plus-id",
+    "files": {
+      "src/dogs.controller.ts": "@Controller('dogs')\nexport class DogsController {\n  constructor(private readonly dogs: DogsService) {}\n\n  @Get(':id')\n  findOne(@Param('id') id: string) {\n    return this.dogs.findOne(+id);\n  }\n}\n\nexport function byId(req: any, res: any) {\n  return Dog.findOne(+req.params.id).then((d: any) => res.json(d));\n}\n"
+    }
+  },
+  {
+    "name": "r4-nosql-raw-id-catch",
+    "files": {
+      "src/dogs.route.ts": "export function byName(req: any, res: any) {\n  const filter = req.body.filter;\n  return Dog.findOne(filter).then((d: any) => res.json(d));\n}\n"
+    }
+  },
+  {
+    "name": "r4-go-sql-concat-catch",
+    "files": {
+      "api/users.go": "package api\n\nfunc Users(w http.ResponseWriter, r *http.Request) {\n\tname := r.URL.Query().Get(\"name\")\n\trows, err := db.Query(\"SELECT * FROM users WHERE name = '\" + name + \"'\")\n\t_ = rows\n\t_ = err\n}\n"
+    }
+  },
+  {
+    "name": "r4-go-sql-param-safe",
+    "files": {
+      "api/users_param.go": "package api\n\nfunc Users(w http.ResponseWriter, r *http.Request) {\n\tname := r.URL.Query().Get(\"name\")\n\trows, err := db.Query(\"SELECT * FROM users WHERE name = $1\", name)\n\t_ = rows\n\t_ = err\n}\n"
+    }
+  },
+  {
+    "name": "r4-go-gin-ssrf-catch",
+    "files": {
+      "api/proxy.go": "package api\n\nfunc Proxy(c *gin.Context) {\n\ttarget := c.Query(\"url\")\n\tresp, err := http.Get(target)\n\t_ = resp\n\t_ = err\n}\n"
+    }
+  },
+  {
+    "name": "r4-go-gin-const-url-safe",
+    "files": {
+      "api/health.go": "package api\n\nfunc Health(c *gin.Context) {\n\t_ = c.Query(\"verbose\")\n\tresp, err := http.Get(\"https://status.example.com/health\")\n\t_ = resp\n\t_ = err\n}\n"
+    }
+  },
+  {
+    "name": "r4-go-exec-command-catch",
+    "files": {
+      "api/run.go": "package api\n\nfunc Run(w http.ResponseWriter, r *http.Request) {\n\tdir := r.FormValue(\"dir\")\n\tout, _ := exec.Command(\"sh\", \"-c\", \"ls \"+dir).Output()\n\tw.Write(out)\n}\n"
+    }
+  },
+  {
+    "name": "r4-go-path-base-safe",
+    "files": {
+      "api/files.go": "package api\n\nfunc File(c *gin.Context) {\n\tname := filepath.Base(c.Param(\"name\"))\n\tf, err := os.Open(\"/srv/files/\" + name)\n\t_ = f\n\t_ = err\n}\n"
+    }
+  },
+  {
+    "name": "r4-php-sql-concat-catch",
+    "files": {
+      "public/user.php": "<?php\nfunction show($conn) {\n    $id = $_GET['id'];\n    return mysqli_query($conn, \"SELECT * FROM users WHERE id = \" . $id);\n}\n"
+    }
+  },
+  {
+    "name": "r4-php-intval-safe",
+    "files": {
+      "public/user_safe.php": "<?php\nfunction show($conn) {\n    $id = intval($_GET['id']);\n    return mysqli_query($conn, \"SELECT * FROM users WHERE id = \" . $id);\n}\n"
+    }
+  },
+  {
+    "name": "r4-php-echo-xss-catch",
+    "files": {
+      "public/hello.php": "<?php\nfunction hello() {\n    echo \"Hello \" . $_GET['name'];\n}\n"
+    }
+  },
+  {
+    "name": "r4-php-echo-escaped-safe",
+    "files": {
+      "public/hello_safe.php": "<?php\nfunction hello() {\n    echo \"Hello \" . htmlspecialchars($_GET['name'], ENT_QUOTES);\n}\n"
+    }
+  },
+  {
+    "name": "r4-ruby-where-interp-catch",
+    "files": {
+      "app/controllers/users_controller.rb": "class UsersController < ApplicationController\n  def index\n    @users = User.where(\"name = '#{params[:name]}'\")\n  end\nend\n"
+    }
+  },
+  {
+    "name": "r4-ruby-where-bind-safe",
+    "files": {
+      "app/controllers/people_controller.rb": "class PeopleController < ApplicationController\n  def index\n    @people = Person.where(\"name = ?\", params[:name])\n  end\nend\n"
+    }
+  },
+  {
+    "name": "r4-ruby-redirect-params-catch",
+    "files": {
+      "app/controllers/sessions_controller.rb": "class SessionsController < ApplicationController\n  def create\n    redirect_to params[:return_to]\n  end\nend\n"
+    }
+  },
+  {
+    "name": "r4-ruby-redirect-path-safe",
+    "files": {
+      "app/controllers/home_controller.rb": "class HomeController < ApplicationController\n  def create\n    flash[:notice] = params[:msg].to_s.length\n    redirect_to root_path\n  end\nend\n"
+    }
+  },
+  {
+    "name": "r4-java-sql-concat-catch",
+    "files": {
+      "src/main/java/app/UserController.java": "@RestController\npublic class UserController {\n    @GetMapping(\"/users\")\n    public List<User> find(@RequestParam(\"name\") String name) throws SQLException {\n        String sql = \"SELECT * FROM users WHERE name = '\" + name + \"'\";\n        return map(stmt.executeQuery(sql));\n    }\n}\n"
+    }
+  },
+  {
+    "name": "r4-java-prepared-safe",
+    "files": {
+      "src/main/java/app/SafeUserController.java": "@RestController\npublic class SafeUserController {\n    @GetMapping(\"/users\")\n    public List<User> find(@RequestParam(\"name\") String name) throws SQLException {\n        PreparedStatement ps = conn.prepareStatement(\"SELECT * FROM users WHERE name = ?\");\n        ps.setString(1, name);\n        return map(ps.executeQuery());\n    }\n}\n"
+    }
+  },
+  {
+    "name": "r4-kotlin-path-file-catch",
+    "files": {
+      "src/main/kotlin/app/Files.kt": "@RestController\nclass Files {\n    @GetMapping(\"/files/{name}\")\n    fun get(@PathVariable name: String): ByteArray {\n        val file = File(\"/srv/files/\" + name)\n        return file.readBytes()\n    }\n}\n"
+    }
+  },
+  {
+    "name": "r4-java-parseint-safe",
+    "files": {
+      "src/main/java/app/Paging.java": "public class Paging extends HttpServlet {\n    protected void doGet(HttpServletRequest request, HttpServletResponse response) throws Exception {\n        int n = Integer.parseInt(request.getParameter(\"n\"));\n        stmt.executeQuery(\"SELECT * FROM items LIMIT \" + n);\n    }\n}\n"
+    }
+  },
+  {
+    "name": "r4-go-branch-reassign-catch",
+    "files": {
+      "api/search.go": "package api\n\nfunc Search(w http.ResponseWriter, r *http.Request) {\n\tterm := r.FormValue(\"term\")\n\tif term == \"sql injection\" {\n\t\tterm = \"sqli\"\n\t}\n\tmsg := fmt.Sprintf(\"<b>%s</b> not found\", term)\n\trender(w, template.HTML(msg))\n}\n"
+    }
+  },
+  {
+    "name": "r4-go-reassign-const-safe",
+    "files": {
+      "api/search_safe.go": "package api\n\nfunc Search(w http.ResponseWriter, r *http.Request) {\n\tterm := r.FormValue(\"term\")\n\tlog.Println(term)\n\tterm = \"sqli\"\n\tmsg := fmt.Sprintf(\"<b>%s</b> not found\", term)\n\trender(w, template.HTML(msg))\n}\n"
+    }
+  },
+  {
+    "name": "r4-secret-env-safe",
+    "files": {
+      "src/supabase.ts": "export const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;\nexport const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;\n"
+    }
+  },
+  {
+    "name": "r4-jwt-fallback-safe",
+    "files": {
+      "server/auth_required.ts": "const secret = process.env.JWT_SECRET;\nif (!secret) {\n  throw new Error('JWT_SECRET must be set');\n}\nexport const JWT_SECRET = secret;\n"
+    }
+  },
+  {
+    "name": "r4-xss-html-safe",
+    "files": {
+      "src/AnswerSafe.tsx": "import DOMPurify from 'dompurify';\n\nexport function Answer({ html }: { html: string }) {\n  return <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html) }} />;\n}\n"
+    }
+  },
+  {
+    "name": "r4-localstorage-jwt-safe",
+    "files": {
+      "src/theme.ts": "export function saveTheme(theme: 'light' | 'dark') {\n  localStorage.setItem('theme', theme);\n}\n"
+    }
+  },
+  {
+    "name": "r4-class-field-scope-safe",
+    "files": {
+      "server/clients.ts": "export class Incoming {\n  constructor(req: any) {\n    this.url = req.query.u;\n  }\n}\n\nexport class Health {\n  constructor() {\n    this.url = 'https://status.example.com';\n  }\n  run() {\n    return fetch(this.url, { signal: AbortSignal.timeout(5000) });\n  }\n}\n"
+    }
+  },
+  {
+    "name": "r4-django-cbv-catch",
+    "files": {
+      "app/views.py": "import requests\nfrom django.views import View\n\n\nclass Proxy(View):\n    def get(self, request, *args, **kwargs):\n        target = self.request.GET[\"u\"]\n        return requests.get(target, timeout=5)\n"
+    }
+  },
+  {
+    "name": "r4-django-cbv-safe",
+    "files": {
+      "app/views_safe.py": "import os\nfrom django.views import View\n\n\nclass Files(View):\n    def get(self, request, *args, **kwargs):\n        name = os.path.basename(self.kwargs[\"name\"])\n        return open(\"/srv/files/\" + name).read()\n"
+    }
+  },
+  {
+    "name": "r4-flask-view-args-catch",
+    "files": {
+      "app/files.py": "from flask import request\n\n\ndef download():\n    name = request.view_args[\"name\"]\n    return open(\"/srv/files/\" + name).read()\n"
+    }
   }
 ]

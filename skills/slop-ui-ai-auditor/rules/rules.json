@@ -108,7 +108,7 @@
       "category": "Security & API",
       "message": "Dynamic eval or shell execution sink detected; verify zero untrusted input reaches it",
       "remediation": "Avoid `eval`/`new Function` and shell execution; if invoking binaries, pass argument arrays with strict allowlists.",
-      "pattern": "(?:\\beval\\s*\\(|\\bnew\\s+Function\\s*\\(|\\bexecSync\\s*\\(|\\bchild_process\\b[^\\n]*\\bexec\\s*\\(|\\bos\\.system\\s*\\(|shell\\s*=\\s*True\\b)",
+      "pattern": "(?:(?<!def )(?<!function )(?:\\bmath(?:js)?\\.|(?<![\\w$.]))eval\\s*\\(|\\bnew\\s+Function\\s*\\(|\\bexecSync\\s*\\(|\\bchild_process\\b[^\\n]*\\bexec\\s*\\(|\\bos\\.system\\s*\\(|shell\\s*=\\s*True\\b)",
       "flags": "",
       "extensions": [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"],
       "hints": ["eval(", "eval ", "new Function", "execSync", "child_process", "os.system", "shell"],
@@ -144,7 +144,7 @@
       "category": "Security & API",
       "message": "Raw HTML injection sink found; verify strict sanitization (especially for AI/user content)",
       "remediation": "Render safe native components or sanitize untrusted HTML/Markdown with a vetted sanitizer before injection.",
-      "pattern": "(?:dangerouslySetInnerHTML|v-html\\s*=|\\{@html\\b|innerHTML\\s*=|document\\.write\\s*\\()",
+      "pattern": "(?![^\\n]*\\b(?:DOMPurify\\.sanitize|sanitizeHtml|sanitizeHTML|filterXSS)\\s*\\()(?:dangerouslySetInnerHTML|v-html\\s*=|\\{@html\\b|innerHTML\\s*=|document\\.write\\s*\\()",
       "flags": "",
       "hints": ["dangerouslySetInnerHTML", "v-html", "{@html", "innerHTML", "document.write"],
       "hints_ignore_case": false
@@ -247,8 +247,8 @@
       "category": "AI Slop",
       "message": "Placeholder or mock artifact detected; verify it is not wired into production UI/logic",
       "remediation": "Replace mock fixtures with real data wiring and explicit empty/error states.",
-      "pattern": "(?:\\blorem\\s+ipsum\\b|\\bcoming\\s+soon\\b|\\b(?:MOCK|DUMMY|FAKE)_[A-Z0-9_]+\\b|placeholder\\.com|via\\.placeholder\\.com)",
-      "flags": "i",
+      "pattern": "(?:\\b[Ll]orem\\s+[Ii]psum\\b|\\b[Cc]oming\\s+[Ss]oon\\b|\\b(?:MOCK|DUMMY|FAKE)_[A-Z0-9_]+\\b|[Pp]laceholder\\.com)",
+      "flags": "",
       "hints": ["lorem", "coming soon", "mock_", "dummy_", "fake_", "placeholder.com"],
       "hints_ignore_case": true
     },
@@ -487,10 +487,22 @@
         "category": "Security & API",
         "message": "Outbound request URL comes from request input{via} (SSRF); validate scheme and host against an allowlist",
         "remediation": "Parse the URL, allow only `https:`, check the host against an allowlist, and block private/link-local IP ranges.",
-        "pattern": "(?<![\\w.])(?:requests\\.(?:get|post|put|patch|delete|head|request)|httpx\\.(?:get|post|put|patch|delete|head|request)|(?:urllib\\.request\\.)?urlopen|\\w*session\\.(?:get|post|put|delete|request))\\s*\\(",
+        "pattern": "(?<![\\w.])(?:requests\\.(?:get|post|put|patch|delete|head|request)|httpx\\.(?:get|post|put|patch|delete|head|request)|(?:urllib\\.request\\.)?urlopen)\\s*\\(",
         "flags": "",
         "first_arg_only": true,
         "until_eol": false
+      },
+      {
+        "rule_id": "ssrf-user-controlled-url",
+        "severity": "Critical",
+        "category": "Security & API",
+        "message": "Outbound request URL comes from request input{via} (SSRF); validate scheme and host against an allowlist",
+        "remediation": "Parse the URL, allow only `https:`, check the host against an allowlist, and block private/link-local IP ranges.",
+        "pattern": "(?<![\\w.])\\w*session\\.(?:get|post|put|patch|delete|head|request)\\s*\\(",
+        "flags": "",
+        "first_arg_only": true,
+        "until_eol": false,
+        "skip_if_file": "\\b(?:sqlalchemy|sqlmodel|flask_sqlalchemy|SQLModel|sessionmaker|AsyncSession|django\\.db)\\b"
       },
       {
         "rule_id": "path-traversal-user-input",
@@ -630,5 +642,251 @@
         "until_eol": false
       }
     ]
+  },
+  "lang_taint": {
+    "go": {
+      "extensions": [
+        ".go"
+      ],
+      "comment": "^\\s*//",
+      "scope": "^\\s*func\\b",
+      "assign": [
+        "^\\s*(?:var\\s+)?([A-Za-z_]\\w*(?:\\s*,\\s*[A-Za-z_]\\w*)*)(?:\\s+[\\w.*\\[\\]]+)?\\s*:?=(?!=)(.*)$"
+      ],
+      "param_sources": [],
+      "sources": "(?:\\b(?:r|req|request)\\.(?:URL\\.Query\\s*\\(\\s*\\)|URL\\.Path\\b|URL\\.RawQuery\\b|FormValue\\s*\\(|PostFormValue\\s*\\(|PathValue\\s*\\(|Header\\.Get\\s*\\(|Form\\.Get\\s*\\(|Body\\b)|\\bmux\\.Vars\\s*\\(|\\bchi\\.URLParam\\s*\\(|\\bc\\.(?:Query|DefaultQuery|GetQuery|QueryParam|QueryParams|Param|Params|PostForm|DefaultPostForm|GetPostForm|FormValue|GetHeader|Cookie)\\s*\\()",
+      "sanitizers": "(?<![\\w.])(?:filepath\\.Base|path\\.Base|strconv\\.(?:Atoi|ParseInt|ParseUint|ParseFloat|ParseBool)|html\\.EscapeString|template\\.HTMLEscapeString|url\\.QueryEscape|url\\.PathEscape|uuid\\.Parse)\\s*\\(",
+      "blank": [],
+      "sinks": [
+        {
+          "rule_id": "shell-command-interpolation",
+          "pattern": "\\bexec\\.Command(?:Context)?\\s*\\(",
+          "args": "all"
+        },
+        {
+          "rule_id": "sql-injection-user-input",
+          "pattern": "\\.\\s*(?:Query|QueryRow|Exec|Raw|Prepare)\\s*\\(",
+          "args": "first"
+        },
+        {
+          "rule_id": "sql-injection-user-input",
+          "pattern": "\\.\\s*(?:QueryContext|QueryRowContext|ExecContext|PrepareContext)\\s*\\(",
+          "args": 1
+        },
+        {
+          "rule_id": "ssrf-user-controlled-url",
+          "pattern": "\\bhttp\\.(?:Get|Head|Post|PostForm)\\s*\\(",
+          "args": "first"
+        },
+        {
+          "rule_id": "ssrf-user-controlled-url",
+          "pattern": "\\bhttp\\.NewRequest(?:WithContext)?\\s*\\(",
+          "args": "all"
+        },
+        {
+          "rule_id": "path-traversal-user-input",
+          "pattern": "\\b(?:os\\.(?:Open|OpenFile|ReadFile|WriteFile|Create|Remove|RemoveAll|ReadDir)|ioutil\\.ReadFile|http\\.ServeFile|c\\.(?:File|FileAttachment|SendFile))\\s*\\(",
+          "args": "all"
+        },
+        {
+          "rule_id": "xss-user-input",
+          "pattern": "\\btemplate\\.(?:HTML|JS|URL)\\s*\\(",
+          "args": "all"
+        },
+        {
+          "rule_id": "open-redirect-user-input",
+          "pattern": "\\b(?:http\\.Redirect|c\\.Redirect)\\s*\\(",
+          "args": "all"
+        }
+      ]
+    },
+    "php": {
+      "extensions": [
+        ".php"
+      ],
+      "comment": "^\\s*(?://|#|\\*|/\\*)",
+      "scope": "\\bfunction\\b",
+      "assign": [
+        "^\\s*(\\$\\w+)\\s*(?:\\.=|=)(?![=>])(.*)$"
+      ],
+      "param_sources": [],
+      "sources": "(?:\\$_(?:GET|POST|REQUEST|COOKIE|FILES)\\b|\\$_SERVER\\s*\\[\\s*['\\\"](?:HTTP_\\w+|QUERY_STRING|REQUEST_URI|PATH_INFO)|\\$request->(?:input|get|query|post|all|cookie|header|route)\\s*\\(|\\brequest\\s*\\(\\s*\\)\\s*->|\\bInput::get\\s*\\()",
+      "sanitizers": "(?<![\\w$>:])(?:htmlspecialchars|htmlentities|strip_tags|intval|floatval|boolval|basename|escapeshellarg|escapeshellcmd|filter_var|filter_input|urlencode|rawurlencode|mysqli_real_escape_string|e)\\s*\\(",
+      "blank": [
+        "\\(\\s*(?:int|integer|float|bool|boolean)\\s*\\)\\s*\\$\\w+"
+      ],
+      "sinks": [
+        {
+          "rule_id": "sql-injection-user-input",
+          "pattern": "(?<![\\w$>:])(?:mysqli_query|mysql_query|pg_query|sqlite_query)\\s*\\(",
+          "args": "all"
+        },
+        {
+          "rule_id": "sql-injection-user-input",
+          "pattern": "(?:->\\s*(?:query|exec|unprepared|statement|whereRaw|selectRaw|orderByRaw|havingRaw)|\\bDB::(?:select|statement|unprepared|raw))\\s*\\(",
+          "args": "first"
+        },
+        {
+          "rule_id": "shell-command-interpolation",
+          "pattern": "(?<![\\w$>:])(?:shell_exec|system|exec|passthru|popen|proc_open|pcntl_exec)\\s*\\(",
+          "args": "first"
+        },
+        {
+          "rule_id": "code-eval-user-input",
+          "pattern": "(?<![\\w$>:])(?:eval|assert|create_function)\\s*\\(",
+          "args": "all"
+        },
+        {
+          "rule_id": "path-traversal-user-input",
+          "pattern": "(?<![\\w$>:])(?:include|include_once|require|require_once)\\b",
+          "args": "all"
+        },
+        {
+          "rule_id": "path-traversal-user-input",
+          "pattern": "(?<![\\w$>:])(?:file_get_contents|fopen|readfile|file|unlink|file_put_contents)\\s*\\(",
+          "args": "first"
+        },
+        {
+          "rule_id": "ssrf-user-controlled-url",
+          "pattern": "(?<![\\w$>:])curl_init\\s*\\(",
+          "args": "all"
+        },
+        {
+          "rule_id": "ssrf-user-controlled-url",
+          "pattern": "(?<![\\w$>:])curl_setopt\\s*\\(",
+          "args": "all",
+          "require_raw": "CURLOPT_URL"
+        },
+        {
+          "rule_id": "xss-user-input",
+          "pattern": "(?:^\\s*(?:echo|print)\\b|<\\?=)",
+          "args": "all"
+        },
+        {
+          "rule_id": "open-redirect-user-input",
+          "pattern": "(?<![\\w$>:])header\\s*\\(",
+          "args": "all",
+          "require_raw": "[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]"
+        }
+      ]
+    },
+    "ruby": {
+      "extensions": [
+        ".rb"
+      ],
+      "comment": "^\\s*#(?!\\{)",
+      "scope": "^\\s*def\\s",
+      "assign": [
+        "^\\s*(@{0,2}[a-z_]\\w*)\\s*(?:\\|\\|=|\\+=|=)(?![=~>])(.*)$"
+      ],
+      "param_sources": [],
+      "sources": "(?:\\bparams\\s*\\[|\\bparams\\.(?:require|permit|fetch|dig|to_unsafe_h)\\b|\\brequest\\.(?:params|query_parameters|request_parameters|headers|cookies|body|raw_post|query_string|url|referer)\\b|\\bcookies\\s*\\[)",
+      "sanitizers": "(?<![\\w.])(?:ERB::Util\\.html_escape|CGI\\.escapeHTML|Rack::Utils\\.escape_html|sanitize|h|File\\.basename|Integer|Float|Shellwords\\.escape|URI\\.encode_www_form_component|[A-Z]\\w*(?:::\\w+)*\\.(?:find|find_by|find_by!|exists\\?))\\s*\\(",
+      "blank": [
+        "(?:\\bparams\\s*\\[[^\\]]*\\]|@{0,2}[a-z_]\\w*)(?:\\.\\w+)*\\.to_(?:i|f|sym|r)\\b"
+      ],
+      "sinks": [
+        {
+          "rule_id": "sql-injection-user-input",
+          "pattern": "\\.(?:find_by_sql|execute|exec_query|select_all|select_value)\\s*\\(",
+          "args": "first"
+        },
+        {
+          "rule_id": "sql-injection-user-input",
+          "pattern": "\\.(?:where|order|group|having|joins|pluck|reorder|select|from)\\s*\\(",
+          "args": "first",
+          "require_raw": "#\\{"
+        },
+        {
+          "rule_id": "shell-command-interpolation",
+          "pattern": "(?<![\\w.])(?:system|exec|spawn|IO\\.popen|Open3\\.\\w+)\\b",
+          "args": "all"
+        },
+        {
+          "rule_id": "shell-command-interpolation",
+          "pattern": "(?:`|%x[\\(\\{\\[])",
+          "args": "line",
+          "require_raw": "#\\{"
+        },
+        {
+          "rule_id": "code-eval-user-input",
+          "pattern": "(?<![\\w.])(?:eval|instance_eval|class_eval)\\b",
+          "args": "all"
+        },
+        {
+          "rule_id": "path-traversal-user-input",
+          "pattern": "(?<![\\w.])(?:send_file|send_data|File\\.(?:read|open|write|delete|readlines|binread)|IO\\.read|IO\\.readlines)\\b",
+          "args": "first"
+        },
+        {
+          "rule_id": "open-redirect-user-input",
+          "pattern": "(?<![\\w.])redirect_to\\b",
+          "args": "first"
+        },
+        {
+          "rule_id": "xss-user-input",
+          "pattern": "\\.html_safe\\b",
+          "args": "line"
+        },
+        {
+          "rule_id": "xss-user-input",
+          "pattern": "(?<![\\w.])raw\\b",
+          "args": "all"
+        }
+      ]
+    },
+    "java": {
+      "extensions": [
+        ".java",
+        ".kt"
+      ],
+      "comment": "^\\s*(?://|\\*|/\\*)",
+      "scope": "(?:^\\s*(?:@\\w+(?:\\([^)]*\\))?\\s*)*(?:(?:public|private|protected|static|final|synchronized|abstract)\\s+)+(?:<[^>]*>\\s*)?[\\w.<>\\[\\], ?]+\\s+\\w+\\s*\\(|\\bfun\\s+(?:<[^>]*>\\s*)?[\\w.]+\\s*\\()",
+      "assign": [
+        "^\\s*(?:val|var)\\s+([a-z_]\\w*)(?:\\s*:\\s*[\\w.<>?, ]+)?\\s*=(?!=)(.*)$",
+        "^\\s*(?:(?:final\\s+)?[A-Za-z_][\\w.]*(?:<[^>]*>)?(?:\\[\\])*\\s+)?([a-z_]\\w*)\\s*(?:\\+=|=)(?!=)(.*)$"
+      ],
+      "param_sources": [
+        "@(?:RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|ModelAttribute)\\b(?:\\s*\\([^)]*\\))?\\s+(?:final\\s+)?[A-Za-z_][\\w.]*(?:<[^>]*>)?(?:\\[\\])*\\s+([a-z_]\\w*)",
+        "@(?:RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|ModelAttribute)\\b(?:\\s*\\([^)]*\\))?\\s+([a-z_]\\w*)\\s*:"
+      ],
+      "sources": "\\b(?:request|req|httpRequest|servletRequest|httpServletRequest)\\.(?:getParameter|getParameterValues|getParameterMap|getHeader|getQueryString|getCookies|getInputStream|getReader|getPathInfo|getRequestURI)\\s*\\(",
+      "sanitizers": "(?<![\\w.])(?:Integer\\.parseInt|Integer\\.valueOf|Long\\.parseLong|Long\\.valueOf|UUID\\.fromString|FilenameUtils\\.getName|StringEscapeUtils\\.escapeHtml4|HtmlUtils\\.htmlEscape|Encode\\.forHtml|URLEncoder\\.encode|Jsoup\\.clean)\\s*\\(",
+      "blank": [
+        "[a-z_]\\w*(?:\\.\\w+)*\\.to(?:Int|Long)(?:OrNull)?\\s*\\(\\s*\\)"
+      ],
+      "sinks": [
+        {
+          "rule_id": "sql-injection-user-input",
+          "pattern": "\\.\\s*(?:executeQuery|executeUpdate|execute|addBatch|prepareStatement|prepareCall|createQuery|createNativeQuery|queryForList|queryForObject|queryForMap)\\s*\\(",
+          "args": "first"
+        },
+        {
+          "rule_id": "shell-command-interpolation",
+          "pattern": "(?:\\bRuntime\\.getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec|\\bnew\\s+ProcessBuilder)\\s*\\(",
+          "args": "all"
+        },
+        {
+          "rule_id": "ssrf-user-controlled-url",
+          "pattern": "(?:\\bnew\\s+URL|\\bURI\\.create|\\.\\s*(?:getForObject|getForEntity|postForObject|postForEntity|exchange))\\s*\\(",
+          "args": "first"
+        },
+        {
+          "rule_id": "path-traversal-user-input",
+          "pattern": "(?:(?<![\\w.])(?:File|FileInputStream|FileOutputStream|FileReader|FileWriter|RandomAccessFile)|\\bPaths\\.get|\\bPath\\.of|\\bFiles\\.(?:readAllBytes|readString|newInputStream|newBufferedReader|lines|delete|write|copy))\\s*\\(",
+          "args": "all"
+        },
+        {
+          "rule_id": "open-redirect-user-input",
+          "pattern": "\\.\\s*sendRedirect\\s*\\(",
+          "args": "first"
+        },
+        {
+          "rule_id": "xss-user-input",
+          "pattern": "\\.\\s*getWriter\\s*\\(\\s*\\)\\s*\\.\\s*(?:print|println|write|append)\\s*\\(",
+          "args": "all"
+        }
+      ]
+    }
   }
 }
