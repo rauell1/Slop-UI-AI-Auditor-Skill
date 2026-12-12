@@ -88,7 +88,7 @@ AFTER MERGING (done by the repository owner, not the agent)
 
 Done in round 4: tasks 1 to 7 above, except the Django speed part of task 1.
 
-Still open for round 5:
+Still open for round 5 (the full handover prompt is in docs/next-steps-round5.md):
 
 1. Django speed. A profile shows about 60 percent of the 50 second scan is spent building
    function summaries for every function up front (77,845 summarize calls). Build them
