@@ -1,0 +1,68 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/). `scan_slop.py --version`,
+`package.json` and the newest release heading below always carry the same version.
+
+## [1.1.0] - 2026-12-12
+
+### Added
+
+- **Validation guards (round 3).** An `if` that rejects a value and exits (`return`,
+  `throw`, `abort()`, `raise`) now marks it as validated in both engines: host allowlists
+  on the raw or parsed URL, regex tests, equality allowlists, `startsWith` confinement of
+  resolved paths, and relative-only redirect checks. Guards that only log change nothing.
+- **More request-input flows (round 3).** `.then()` callbacks, `this.X` and `self.X`
+  fields, spread arguments, `router.param` values, and Vue and Svelte single-file
+  components (`route.query`, `$route`, `useRoute()`, `$page.url` into `v-html` or
+  `{@html}`).
+- **Pull request mode (round 3).** `scan_slop.py --changed-since <ref>` reports only
+  findings in changed files while the taint analysis still reads the whole repository.
+- **Reusable GitHub Action (round 3).** `action.yml` (`uses: rauell1/Slop-UI-AI-Auditor-Skill@v1`)
+  with `path`, `fail-on`, `baseline`, `changed-since` and `upload-sarif` inputs, plus a
+  self-test workflow.
+- **Workbench (round 3).** Scans run in a Web Worker with progress and Cancel; the
+  findings panel exports JSON, SARIF and a baseline identical to the CLI and can load a
+  baseline to hide known findings.
+- **Quality gates (round 3).** A real-world corpus job (NodeGoat, DVNA, Express, Flask at
+  pinned commits), an export parity check, `--version`, this changelog, a release
+  workflow that attaches the skill ZIP, and `docs/RULES.md` generated from `rules.json`.
+- **Rules file fallback** ([#6](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/pull/6)).
+  `scan_slop.py` runs when copied on its own: it finds `rules.json` beside it, honors
+  `SLOP_RULES_JSON`, or falls back to a built-in copy refreshed by `scripts/embed_rules.py`.
+- **Shared rules file and ORM operator injection** (52abae3). Line rules and taint sinks
+  moved to `rules/rules.json`, shared by the Python and TypeScript scanners, with a new
+  `orm-operator-injection-user-input` rule.
+- **SARIF, inline ignores and wider benchmarks** (8beb0f3). SARIF 2.1.0 output with taint
+  `codeFlows`, `slop-ignore` comments that require a reason, baselines, `--jobs`, a watch
+  cache, Python and browser parity tests, and many new benchmark fixtures.
+- **Build prompt for the next round** ([#5](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/pull/5)).
+- **Cross-file tracking** ([#4](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/pull/4)).
+  Request input passed to a helper in another file is followed through ES, CommonJS and
+  Python imports, barrels and path aliases.
+- **Cross-function tracking** ([#3](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/pull/3)).
+  Per-function summaries (parameters to sinks, parameters to return value, returns request
+  input) applied at every call site, to any depth.
+- **Variable tracking** ([#2](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/pull/2)).
+  A source-ordered taint pass follows request input through variables, destructuring and
+  reassignment into SSRF, path, shell, CORS and redirect sinks.
+- **More injection patterns** ([#1](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/pull/1)).
+  SQL interpolation outside `query()`, shell, path traversal, SSRF, reflected CORS and
+  debug-mode rules, a working install, and Playwright checks in `verify_runtime.mjs`.
+
+### Fixed
+
+- The active rules file is no longer scanned as source (d6aa847).
+- Five browser finding messages and the severity of inline suppressions now match the CLI
+  (found by the new export parity check).
+
+## [1.0.0] - 2026-12-11
+
+### Added
+
+- First release: the `slop-ui-ai-auditor` Agent Skill (SKILL.md, four reference playbooks,
+  `scan_slop.py`, `benchmark_scanner.py`, `verify_runtime.mjs`) and the React workbench.
+
+[1.1.0]: https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/compare/53d56af...v1.1.0
+[1.0.0]: https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/commit/53d56af

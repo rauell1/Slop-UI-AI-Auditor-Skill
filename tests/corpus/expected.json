@@ -1,0 +1,48 @@
+{
+  "NodeGoat": {
+    "code-eval-user-input": 3,
+    "command-eval-sink": 3,
+    "duplicate-filename": 1,
+    "html-missing-meta-description": 1,
+    "html-missing-viewport": 1,
+    "img-missing-alt": 1,
+    "open-redirect-user-input": 1,
+    "render-blocking-script": 15,
+    "ssrf-user-controlled-url": 1,
+    "todo-stub": 8
+  },
+  "dvna": {
+    "command-eval-sink": 1,
+    "dangerous-html": 3,
+    "empty-catch": 3,
+    "open-redirect-user-input": 1,
+    "orm-operator-injection-user-input": 7,
+    "oversized-stylesheet": 5,
+    "shell-command-interpolation": 1,
+    "sql-injection-user-input": 1,
+    "sql-string-interpolation": 1,
+    "todo-stub": 1
+  },
+  "express": {
+    "command-eval-sink": 2,
+    "dangerous-html": 2,
+    "duplicate-filename": 1,
+    "header-injection-user-input": 2,
+    "html-missing-meta-description": 2,
+    "open-redirect-user-input": 4,
+    "render-blocking-script": 1,
+    "todo-stub": 29
+  },
+  "flask": {
+    "ast-py-debug-mode": 2,
+    "ast-py-silent-except": 9,
+    "ast-py-unsafe-eval-exec": 2,
+    "committed-env-file": 1,
+    "html-missing-meta-description": 1,
+    "html-missing-viewport": 1,
+    "placeholder-copy": 2,
+    "render-blocking-script": 1,
+    "todo-stub": 26,
+    "type-escape-hatch": 92
+  }
+}

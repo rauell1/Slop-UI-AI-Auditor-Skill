@@ -59,3 +59,50 @@ jobs:
       - run: python3 skills/slop-ui-ai-auditor/tests/parity_dump.py > /tmp/parity_py.txt
       - run: npx tsx scripts/parity.ts > /tmp/parity_ts.txt
       - run: diff -u /tmp/parity_py.txt /tmp/parity_ts.txt
+      - name: Browser exports (JSON, SARIF, baseline) match the CLI
+        run: npx tsx scripts/export-parity.ts
+      - name: docs/RULES.md is generated from rules.json and up to date
+        run: python3 scripts/generate_rules_doc.py --check
+
+  corpus:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: .corpus
+          key: corpus-${{ hashFiles('tests/corpus/corpus.json') }}
+      - name: Findings per rule on pinned real-world repositories match tests/corpus/expected.json
+        run: python3 scripts/update_corpus_snapshot.py --check
+
+  runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Install Playwright and Chromium for the verifier's browser checks
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+      - name: Start vite preview
+        run: |
+          npx vite preview --port 4173 --strictPort > preview.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -fsS -o /dev/null http://localhost:4173 && exit 0
+            sleep 1
+          done
+          cat preview.log
+          exit 1
+      - name: Run verify_runtime.mjs against the built workbench
+        run: |
+          node skills/slop-ui-ai-auditor/scripts/verify_runtime.mjs http://localhost:4173 --fail-on medium
+          node skills/slop-ui-ai-auditor/scripts/verify_runtime.mjs http://localhost:4173 --format json > runtime.json
+          node -e "const r = require('./runtime.json'); if (r.browser?.status !== 'verified') { console.error('Headless browser checks did not run:', r.browser?.status); process.exit(1); } if (r.browser.consoleErrors.length) { console.error(r.browser.consoleErrors); process.exit(1); } console.log('browser checks verified, no console errors');"

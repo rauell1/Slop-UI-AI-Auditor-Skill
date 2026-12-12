@@ -1,0 +1,48 @@
+name: Action self-test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gate-fails-on-known-finding:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: audit
+        uses: ./
+        continue-on-error: true
+        with:
+          path: tests/action-fixture
+          fail-on: high
+          upload-sarif: 'false'
+
+      - name: Expect the gate to fail with one SSRF result in the SARIF report
+        env:
+          OUTCOME: ${{ steps.audit.outcome }}
+          EXIT_CODE: ${{ steps.audit.outputs.exit-code }}
+        run: |
+          test "$OUTCOME" = "failure" || { echo "expected the action to fail, got: $OUTCOME"; exit 1; }
+          test "$EXIT_CODE" = "1" || { echo "expected scanner exit code 1, got: $EXIT_CODE"; exit 1; }
+          python3 - <<'PY'
+          import json
+          runs = json.load(open("slop.sarif"))["runs"]
+          rules = [r["ruleId"] for run in runs for r in run["results"]]
+          assert rules == ["ssrf-user-controlled-url"], rules
+          print("SARIF results:", rules)
+          PY
+
+  gate-passes-when-disabled:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          path: tests/action-fixture
+          fail-on: none
+          upload-sarif: 'false'

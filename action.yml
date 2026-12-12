@@ -1,0 +1,87 @@
+name: Slop UI AI Auditor
+description: Deterministic security, AI-slop and UI/UX pre-scan with request-input taint tracking, SARIF upload and a severity gate.
+author: rauell1
+branding:
+  icon: shield
+  color: gray-dark
+
+inputs:
+  path:
+    description: Folder to scan, relative to the workspace.
+    required: false
+    default: .
+  fail-on:
+    description: Fail the step when a finding meets or exceeds this severity (none, critical, high, medium, low).
+    required: false
+    default: high
+  baseline:
+    description: Optional baseline JSON (from --write-baseline) whose findings are not reported.
+    required: false
+    default: ''
+  changed-since:
+    description: Only report findings in files changed since this git ref. Defaults to the pull request base SHA on pull_request events.
+    required: false
+    default: ''
+  upload-sarif:
+    description: Upload the SARIF report to GitHub code scanning (needs the security-events write permission).
+    required: false
+    default: 'true'
+
+outputs:
+  sarif-file:
+    description: Path of the SARIF report.
+    value: ${{ steps.scan.outputs.sarif-file }}
+  exit-code:
+    description: Exit code of the scanner (0 clean, 1 gate failed, 2 usage error).
+    value: ${{ steps.scan.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - id: scan
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        BASELINE: ${{ inputs.baseline }}
+        CHANGED_SINCE: ${{ inputs.changed-since || github.event.pull_request.base.sha }}
+        SCANNER: ${{ github.action_path }}/skills/slop-ui-ai-auditor/scripts/scan_slop.py
+      run: |
+        set +e
+        args=("$SCAN_PATH" --format sarif --output slop.sarif --fail-on "$FAIL_ON")
+        if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
+        if [ -n "$CHANGED_SINCE" ]; then
+          if [ "$(git -C "$SCAN_PATH" rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
+            git -C "$SCAN_PATH" fetch --quiet --no-tags --unshallow origin || true
+          fi
+          git -C "$SCAN_PATH" cat-file -e "$CHANGED_SINCE^{commit}" 2>/dev/null \
+            || git -C "$SCAN_PATH" fetch --quiet --no-tags origin "$CHANGED_SINCE" || true
+          args+=(--changed-since "$CHANGED_SINCE")
+        fi
+        python3 "$SCANNER" "${args[@]}"
+        code=$?
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        echo "sarif-file=slop.sarif" >> "$GITHUB_OUTPUT"
+        if [ "$code" -ge 2 ]; then exit "$code"; fi
+        exit 0
+
+    - if: ${{ inputs.upload-sarif == 'true' && hashFiles('slop.sarif') != '' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: slop.sarif
+        category: slop-ui-ai-auditor
+
+    - shell: bash
+      env:
+        CODE: ${{ steps.scan.outputs.exit-code }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        if [ "$CODE" = "1" ]; then
+          echo "::error::Slop UI AI Auditor found issues at or above severity '$FAIL_ON'. See slop.sarif or the code scanning tab."
+          exit 1
+        fi
+        echo "Slop UI AI Auditor: no findings at or above severity '$FAIL_ON'."

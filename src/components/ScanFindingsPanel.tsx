@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { type InlineSuppression, type ScanFinding, type Severity } from '../lib/slopScanner';
 
 export type ScannerViewMode = 'snippet' | 'folder' | 'github';
@@ -18,6 +19,8 @@ interface ScanFindingsPanelProps {
   onLoadSampleSnippet: () => void;
   onTriggerFolderPicker: () => void;
   onScanSampleGitHub: () => void;
+  /** Export, baseline and progress controls shown under the header. */
+  toolbar?: ReactNode;
 }
 
 function severityStyle(severity: Severity): string {
@@ -61,6 +64,7 @@ export function ScanFindingsPanel({
   onLoadSampleSnippet,
   onTriggerFolderPicker,
   onScanSampleGitHub,
+  toolbar,
 }: ScanFindingsPanelProps) {
   return (
     <div className="xl:col-span-7 border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-lg overflow-hidden">
@@ -99,6 +103,8 @@ export function ScanFindingsPanel({
           ))}
         </div>
       </div>
+
+      {toolbar}
 
       {isEmptyInput ? (
         <div className="p-10 text-center">

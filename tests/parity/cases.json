@@ -574,5 +574,188 @@
       "repo.ts": "export function byId(db: any, id: string) {\n  return db.query(`SELECT * FROM users WHERE id = ${id}`);\n}\n",
       "route.ts": "import { byId } from './repo';\napp.get('/users/:id', (req, res) => byId(db, req.params.id));\n"
     }
+  },
+  {
+    "name": "guard-url-allowlist-js",
+    "suite": "round3",
+    "files": {
+      "server/proxy_safe.ts": "app.get('/proxy', async (req, res) => {\n  const target = new URL(String(req.query.u));\n  if (!ALLOWED_HOSTS.has(target.hostname)) return res.status(400).end();\n  const r = await fetch(target, { signal: AbortSignal.timeout(5000) });\n  res.json(await r.json());\n});\n"
+    }
+  },
+  {
+    "name": "guard-url-nonexit-js",
+    "suite": "round3",
+    "files": {
+      "server/proxy_log.ts": "app.get('/proxy', async (req, res) => {\n  const target = new URL(String(req.query.u));\n  if (!ALLOWED_HOSTS.has(target.hostname)) console.warn('unexpected host');\n  const r = await fetch(target, { signal: AbortSignal.timeout(5000) });\n  res.json(await r.json());\n});\n"
+    },
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "server/proxy_log.ts"
+  },
+  {
+    "name": "guard-path-resolve-js",
+    "suite": "round3",
+    "files": {
+      "server/files_safe.ts": "app.get('/file', (req, res) => {\n  const p = path.resolve('/srv/files', String(req.query.f));\n  if (!p.startsWith('/srv/files/')) return res.status(400).end();\n  res.send(fs.readFileSync(p));\n});\n"
+    }
+  },
+  {
+    "name": "guard-path-unresolved-js",
+    "suite": "round3",
+    "files": {
+      "server/files_prefix.ts": "app.get('/file', (req, res) => {\n  const p = '/srv/files/' + req.query.f;\n  if (!p.startsWith('/srv/files/')) return res.status(400).end();\n  res.send(fs.readFileSync(p));\n});\n"
+    },
+    "expected_rule": "path-traversal-user-input",
+    "expected_file": "server/files_prefix.ts"
+  },
+  {
+    "name": "guard-redirect-relative-js",
+    "suite": "round3",
+    "files": {
+      "server/next_safe.ts": "app.get('/login/done', (req, res) => {\n  const next = String(req.query.next);\n  if (!next.startsWith('/') || next.startsWith('//')) return res.redirect('/');\n  res.redirect(next);\n});\n"
+    }
+  },
+  {
+    "name": "guard-redirect-slash-only-js",
+    "suite": "round3",
+    "files": {
+      "server/next_slash.ts": "app.get('/login/done', (req, res) => {\n  const next = String(req.query.next);\n  if (!next.startsWith('/')) return res.redirect('/');\n  res.redirect(next);\n});\n"
+    },
+    "expected_rule": "open-redirect-user-input",
+    "expected_file": "server/next_slash.ts"
+  },
+  {
+    "name": "guard-py-url-allowlist",
+    "suite": "round3",
+    "files": {
+      "app/proxy_safe.py": "import requests\nfrom urllib.parse import urlparse\nfrom flask import request, abort\n\n\ndef proxy():\n    u = request.args['u']\n    if urlparse(u).hostname not in ALLOWED_HOSTS:\n        abort(400)\n    return requests.get(u, timeout=3).text\n"
+    }
+  },
+  {
+    "name": "guard-py-url-nonexit",
+    "suite": "round3",
+    "files": {
+      "app/proxy_log.py": "import requests\nfrom urllib.parse import urlparse\nfrom flask import request\n\n\ndef proxy():\n    u = request.args['u']\n    if urlparse(u).hostname not in ALLOWED_HOSTS:\n        print('unexpected host')\n    return requests.get(u, timeout=3).text\n"
+    },
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "app/proxy_log.py"
+  },
+  {
+    "name": "guard-py-realpath",
+    "suite": "round3",
+    "files": {
+      "app/files_safe.py": "import os\nfrom flask import request\n\nBASE = '/srv/files/'\n\n\ndef read_file():\n    p = os.path.realpath(os.path.join(BASE, request.args['f']))\n    if not p.startswith(BASE):\n        raise ValueError('outside base')\n    with open(p) as fh:\n        return fh.read()\n"
+    }
+  },
+  {
+    "name": "flow-promise-then-js",
+    "suite": "round3",
+    "files": {
+      "server/then_fetch.ts": "app.get('/go', (req, res) => {\n  Promise.resolve(req.query.u).then((u) => fetch(u, { signal: AbortSignal.timeout(5000) }));\n  res.end();\n});\n"
+    },
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "server/then_fetch.ts"
+  },
+  {
+    "name": "safe-promise-then-js",
+    "suite": "round3",
+    "files": {
+      "server/then_safe.ts": "app.get('/go', (req, res) => {\n  Promise.resolve('https://api.example.com/health').then((u) => fetch(u, { signal: AbortSignal.timeout(5000) }));\n  res.end();\n});\n"
+    }
+  },
+  {
+    "name": "flow-class-field-js",
+    "suite": "round3",
+    "files": {
+      "server/job.ts": "export class Job {\n  url: string;\n  constructor(req: any) {\n    this.url = req.query.u;\n  }\n  run() {\n    return fetch(this.url, { signal: AbortSignal.timeout(5000) });\n  }\n}\n"
+    },
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "server/job.ts"
+  },
+  {
+    "name": "safe-class-field-js",
+    "suite": "round3",
+    "files": {
+      "server/job_safe.ts": "export class Job {\n  url: string;\n  constructor(config: any) {\n    this.url = config.apiUrl;\n  }\n  run() {\n    return fetch(this.url, { signal: AbortSignal.timeout(5000) });\n  }\n}\n"
+    }
+  },
+  {
+    "name": "flow-py-self-attr",
+    "suite": "round3",
+    "files": {
+      "app/job.py": "import requests\n\n\nclass Job:\n    def __init__(self, request):\n        self.url = request.args['u']\n\n    def run(self):\n        return requests.get(self.url, timeout=3)\n"
+    },
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "app/job.py"
+  },
+  {
+    "name": "safe-py-self-attr",
+    "suite": "round3",
+    "files": {
+      "app/job_safe.py": "import requests\n\n\nclass Job:\n    def __init__(self, settings):\n        self.url = settings.API_URL\n\n    def run(self):\n        return requests.get(self.url, timeout=3)\n"
+    }
+  },
+  {
+    "name": "flow-spread-args-js",
+    "suite": "round3",
+    "files": {
+      "server/spread.ts": "app.get('/go', async (req, res) => {\n  const args = [req.query.u, { signal: AbortSignal.timeout(5000) }];\n  await fetch(...args);\n  res.end();\n});\n"
+    },
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "server/spread.ts"
+  },
+  {
+    "name": "safe-spread-args-js",
+    "suite": "round3",
+    "files": {
+      "server/spread_safe.ts": "app.get('/go', async (req, res) => {\n  const args = ['https://api.example.com/health', { signal: AbortSignal.timeout(5000) }];\n  await fetch(...args);\n  res.end();\n});\n"
+    }
+  },
+  {
+    "name": "flow-router-param-js",
+    "suite": "round3",
+    "files": {
+      "server/params.ts": "router.param('file', (req, res, next, file) => {\n  res.locals.body = fs.readFileSync('/srv/files/' + file);\n  next();\n});\n"
+    },
+    "expected_rule": "path-traversal-user-input",
+    "expected_file": "server/params.ts"
+  },
+  {
+    "name": "safe-router-param-js",
+    "suite": "round3",
+    "files": {
+      "server/params_safe.ts": "router.param('file', (req, res, next, file) => {\n  res.locals.body = fs.readFileSync('/srv/files/' + path.basename(file));\n  next();\n});\n"
+    }
+  },
+  {
+    "name": "flow-vue-v-html",
+    "suite": "round3",
+    "files": {
+      "src/pages/Profile.vue": "<template>\n  <div v-html=\"bio\" />\n</template>\n<script setup>\nconst route = useRoute();\nconst bio = route.query.bio;\n</script>\n"
+    },
+    "expected_rule": "xss-user-input",
+    "expected_file": "src/pages/Profile.vue"
+  },
+  {
+    "name": "safe-vue-text",
+    "suite": "round3",
+    "files": {
+      "src/pages/ProfileSafe.vue": "<template>\n  <p>{{ bio }}</p>\n</template>\n<script setup>\nconst route = useRoute();\nconst bio = route.query.bio;\n</script>\n"
+    }
+  },
+  {
+    "name": "flow-svelte-html",
+    "suite": "round3",
+    "files": {
+      "src/routes/Bio.svelte": "<script>\n  import { page } from '$app/stores';\n  $: bio = $page.url.searchParams.get('bio');\n</script>\n\n<div>{@html bio}</div>\n"
+    },
+    "expected_rule": "xss-user-input",
+    "expected_file": "src/routes/Bio.svelte"
+  },
+  {
+    "name": "safe-svelte-text",
+    "suite": "round3",
+    "files": {
+      "src/routes/BioSafe.svelte": "<script>\n  import { page } from '$app/stores';\n  $: bio = $page.url.searchParams.get('bio');\n</script>\n\n<div>{bio}</div>\n"
+    }
   }
 ]
