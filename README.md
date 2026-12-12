@@ -137,7 +137,7 @@ node skills/slop-ui-ai-auditor/scripts/verify_runtime.mjs http://localhost:3000
 ```
 
 Every rule is documented in [docs/RULES.md](docs/RULES.md), and changes are listed in [CHANGELOG.md](CHANGELOG.md).
-Pushing a version tag such as `v1.1.0` that matches `scan_slop.py --version` publishes a GitHub Release with the skill ZIP attached. The same workflow then moves the floating `v1` tag to that commit, so `@v1` users get the update automatically.
+Pushing a version tag such as `v1.2.0` that matches `scan_slop.py --version` publishes a GitHub Release with the skill ZIP attached. The same workflow then moves the floating `v1` tag to that commit, so `@v1` users get the update automatically.
 
 ### Reusable GitHub Action
 

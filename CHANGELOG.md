@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-12
+
 ### Added
 
 - Same-function request-input taint for Go, PHP, Ruby, Java and Kotlin, driven by a new
@@ -102,6 +104,7 @@ All notable changes to this project are documented here. The format follows
 - First release: the `slop-ui-ai-auditor` Agent Skill (SKILL.md, four reference playbooks,
   `scan_slop.py`, `benchmark_scanner.py`, `verify_runtime.mjs`) and the React workbench.
 
-[Unreleased]: https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/compare/53d56af...v1.1.0
 [1.0.0]: https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/commit/53d56af
