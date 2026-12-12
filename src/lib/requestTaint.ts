@@ -101,8 +101,121 @@ const JS_DESTRUCT_RE = /^\s*(?:export\s+)?(?:const|let|var)\s*\{([^}]*)\}\s*(?::
 const JS_REASSIGN_RE = /^\s*([A-Za-z_$][\w$]*)\s*\+?=(?![=>])(.*)$/;
 const PY_ASSIGN_RE = /^\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?::[^=]+)?\+?=(?!=)(.*)$/;
 const PY_DEF_RE = /^\s*(?:async\s+)?def\s+\w+/;
-const JS_REGEX_GUARD_RE = /^\s*if\s*\(\s*!.*?\.(?:test|match)\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/;
-const PY_REGEX_GUARD_RE = /^\s*if\s+not\s+(?:re\.(?:match|fullmatch)|[A-Za-z_][\w.]*\.(?:match|fullmatch))\s*\([^)]*,\s*([A-Za-z_]\w*)\s*\)/;
+// Validation guards: an `if` whose condition rejects a value and whose body exits makes
+// that value safe for the rest of the block. Checks that do not exit (only log) change nothing.
+const JS_IF_HEAD_RE = /^\s*(?:\}\s*else\s+)?if\s*\(/;
+const PY_IF_HEAD_RE = /^\s*(?:el)?if\s+(.+?):\s*(.*)$/;
+const JS_EXIT_START_RE = /^\s*(?:return|throw|continue|break)\b/;
+const JS_EXIT_IN_BODY_RE = /(?:^|[;{}\n])\s*(?:return|throw|continue|break)\b/;
+const PY_EXIT_RE = /^\s*(?:return|raise|continue|break|abort\s*\(|flask\.abort\s*\(|sys\.exit\s*\()/;
+// Values assigned from these calls are resolved paths (safe to confine with startsWith).
+const RESOLVED_PATH_RE =
+  /\b(?:path\.resolve|fs\.realpathSync(?:\.native)?|os\.path\.realpath|os\.path\.abspath|realpath)\s*\(|\)\s*\.\s*resolve\s*\(\s*\)/;
+// Pattern rules that flag the line building a value; a later exiting guard on it withdraws them.
+const GUARD_CLEARS_RULES = ['path-traversal-user-input', 'ssrf-user-controlled-url', 'open-redirect-user-input'];
+// `u = new URL(v)` / `p = urlparse(v)`: validating the parsed value also validates `v`.
+const URL_WRAPPER_RE =
+  /^\s*(?:await\s+)?(?:new\s+URL|urlparse|urlsplit|urllib\.parse\.urlparse|URL)\s*\(\s*([A-Za-z_$][\w$]*)\s*[,)]/;
+
+const reEscape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function guardConditionValidates(cond: string, variable: string, python: boolean, resolved: Set<string>): boolean {
+  const v = reEscape(variable);
+  const attr = String.raw`(?:\s*\.\s*(?:hostname|host|origin|protocol|netloc|scheme))?`;
+  if (python) {
+    if (new RegExp(String.raw`\b${v}\b[^:]*?\bnot\s+in\s+[A-Za-z_][\w.]*\s*$`).test(cond.trim())) return true;
+    if (
+      new RegExp(
+        String.raw`^\s*not\s+(?:re\.(?:match|fullmatch)|[A-Za-z_][\w.]*\.(?:match|fullmatch))\s*\([^)]*,\s*${v}\s*\)`,
+      ).test(cond)
+    ) {
+      return true;
+    }
+    if (new RegExp(String.raw`\bnot\s+(?:os\.path\.(?:realpath|abspath)\s*\(\s*${v}\s*\)|${v})\s*\.\s*startswith\s*\(`).test(cond)) {
+      if (resolved.has(variable) || new RegExp(String.raw`os\.path\.(?:realpath|abspath)\s*\(\s*${v}\s*\)`).test(cond)) {
+        return true;
+      }
+      if (
+        /startswith\s*\(\s*['"]\/['"]\s*\)/.test(cond) &&
+        new RegExp(String.raw`${v}\s*\.\s*startswith\s*\(\s*['"]//['"]`).test(cond)
+      ) {
+        return true;
+      }
+    }
+    if (new RegExp(String.raw`\bnot\s+${v}\s*\.\s*is_relative_to\s*\(`).test(cond) && resolved.has(variable)) return true;
+    return false;
+  }
+  if (new RegExp(String.raw`!\s*[\w$.\[\]'"]+\s*\.\s*(?:has|includes)\s*\(\s*${v}${attr}\s*\)`).test(cond)) return true;
+  if (new RegExp(String.raw`!\s*(?:/(?:\\.|[^/\n])+/[a-z]*|[\w$.]+)\s*\.\s*test\s*\(\s*${v}${attr}\s*\)`).test(cond)) {
+    return true;
+  }
+  if (new RegExp(String.raw`!\s*${v}\s*\.\s*match\s*\(`).test(cond)) return true;
+  if (new RegExp(String.raw`!\s*${v}\s*\.\s*startsWith\s*\(`).test(cond)) {
+    if (resolved.has(variable)) return true;
+    if (
+      /startsWith\s*\(\s*['"`]\/['"`]\s*\)/.test(cond) &&
+      new RegExp(String.raw`${v}\s*\.\s*startsWith\s*\(\s*['"\x60]//['"\x60]`).test(cond)
+    ) {
+      return true;
+    }
+  }
+  const eq = String.raw`${v}${attr}\s*!==?\s*['"\x60][^'"\x60]*['"\x60]`;
+  if (new RegExp(String.raw`^\s*${eq}(?:\s*&&\s*${eq})*\s*$`).test(cond)) return true;
+  return false;
+}
+
+function guardValidatedVars(
+  code: string,
+  content: string,
+  codeLines: string[],
+  lineStarts: number[],
+  idx: number,
+  python: boolean,
+  candidates: string[],
+  resolved: Set<string>,
+): string[] {
+  const ln = codeLines[idx];
+  let cond: string;
+  if (python) {
+    const m = PY_IF_HEAD_RE.exec(ln);
+    if (!m) return [];
+    const tail = m[2];
+    let exits = tail.trim() ? PY_EXIT_RE.test(tail) : false;
+    if (!tail.trim()) {
+      const indent = ln.length - ln.trimStart().length;
+      for (let k = idx + 1; k < Math.min(idx + 4, codeLines.length); k += 1) {
+        const nxt = codeLines[k];
+        if (!nxt.trim()) continue;
+        exits = nxt.length - nxt.trimStart().length > indent && PY_EXIT_RE.test(nxt);
+        break;
+      }
+    }
+    if (!exits) return [];
+    const ifPos = ln.indexOf('if');
+    let g1 = ifPos + 2;
+    while (g1 < ln.length && /\s/.test(ln[g1])) g1 += 1;
+    // Group 1 is lazy, so it ends at the first `:` after its first character.
+    const colon = ln.indexOf(':', g1 + 1);
+    cond = content.slice(lineStarts[idx] + ifPos + 2, lineStarts[idx] + colon);
+  } else {
+    const m = JS_IF_HEAD_RE.exec(ln);
+    if (!m) return [];
+    const start = lineStarts[idx] + m[0].length;
+    const condCode = extractArgs(code, start, false, false);
+    const after = start + condCode.length + 1;
+    const rest = code.slice(after, after + 600);
+    let exits: boolean;
+    if (rest.trimStart().startsWith('{')) {
+      const brace = after + rest.indexOf('{');
+      exits = JS_EXIT_IN_BODY_RE.test(extractArgs(code, brace + 1, false, false));
+    } else {
+      exits = JS_EXIT_START_RE.test(rest);
+    }
+    if (!exits) return [];
+    cond = content.slice(start, start + condCode.length);
+  }
+  return candidates.filter((v) => nameRe(v).test(cond) && guardConditionValidates(cond, v, python, resolved));
+}
 const JS_CALLBACK_BIND_RE =
   /([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(?:map|forEach|flatMap|filter|some|every)\s*\(\s*(?:async\s+)?(?:\(\s*([A-Za-z_$][\w$]*)[^)]*\)|([A-Za-z_$][\w$]*))\s*=>/;
 const PY_FOR_LOOP_RE = /^\s*(?:async\s+)?for\s+([A-Za-z_]\w*)\s+in\s+(.+?)\s*:/;
@@ -1457,6 +1570,10 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
     const tainted = new Map(initial);
     const nosqlSafeVars = new Set<string>();
     const instances = new Map<string, string>();
+    const resolvedVars = new Set<string>();
+    const wrapperOf = new Map<string, string>();
+    const validatedVars = new Set<string>();
+    const sourceLineOf = new Map<string, number>();
     const hits: RawHit[] = [];
     const returned = new Set<number | null>();
     let returnLine = 0;
@@ -1583,11 +1700,29 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
       }
       const raw = lines[idx] ?? '';
 
-      // Track regex validation guards
-      const gm = python ? PY_REGEX_GUARD_RE.exec(ln) : JS_REGEX_GUARD_RE.exec(ln);
-      if (gm && tainted.has(gm[1])) {
-        tainted.delete(gm[1]);
-        nosqlSafeVars.delete(gm[1]);
+      // Validation guards (`if (!ALLOWED.has(u.hostname)) return;`, regex, confinement checks)
+      if (tainted.size && ln.includes('if')) {
+        for (const gv of guardValidatedVars(code, content, codeLines, lineStarts, idx, python, [...tainted.keys()], resolvedVars)) {
+          for (const name of [gv, wrapperOf.get(gv)]) {
+            if (!name || !tainted.has(name)) continue;
+            tainted.delete(name);
+            nosqlSafeVars.delete(name);
+            validatedVars.add(name);
+            const built = sourceLineOf.get(name);
+            if (built === undefined) continue;
+            // A sink inside the expression that built the value is covered by the check too.
+            for (let h = hits.length - 1; h >= 0; h -= 1) {
+              const hit = hits[h];
+              if (hit.file === mod.rel && hit.line + 1 === built && GUARD_CLEARS_RULES.includes(hit.sink.ruleId)) {
+                hits.splice(h, 1);
+              }
+            }
+            if (!inFunction) {
+              if (!cleared.has(mod.rel)) cleared.set(mod.rel, new Set());
+              for (const rid of GUARD_CLEARS_RULES) cleared.get(mod.rel)!.add(`${built}:${rid}`);
+            }
+          }
+        }
       }
 
       // Track Python `for item in tainted_list:`
@@ -1675,7 +1810,10 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
             if (sink.skipIfRaw && sink.skipIfRaw.test(rawArgs)) continue;
             const found = taintsIn(args, curLine, 0, sink.extraSanitizer);
             if (!found.length) {
-              if (!inFunction && REQUEST_SOURCE_RE.test(args)) {
+              if (
+                !inFunction &&
+                (REQUEST_SOURCE_RE.test(args) || [...validatedVars].some((v) => nameRe(v).test(args)))
+              ) {
                 if (!cleared.has(mod.rel)) cleared.set(mod.rel, new Set());
                 cleared.get(mod.rel)!.add(`${curLine}:${sink.ruleId}`);
               }
@@ -1785,6 +1923,26 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
           }
         }
         if (targets.length) {
+          for (const t of targets) {
+            validatedVars.delete(t);
+            if (REQUEST_SOURCE_RE.test(rhs)) {
+              sourceLineOf.set(t, curLine);
+            } else if (sourceLineOf.has(t) && ![...sourceLineOf.keys()].some((o) => o !== t && nameRe(o).test(rhs))) {
+              sourceLineOf.delete(t);
+            } else {
+              for (const o of [...sourceLineOf.keys()]) {
+                if (o !== t && nameRe(o).test(rhs)) {
+                  sourceLineOf.set(t, sourceLineOf.get(o)!);
+                  break;
+                }
+              }
+            }
+            if (RESOLVED_PATH_RE.test(rhs)) resolvedVars.add(t);
+            else resolvedVars.delete(t);
+            const wm = URL_WRAPPER_RE.exec(rhs);
+            if (wm && tainted.has(wm[1])) wrapperOf.set(t, wm[1]);
+            else wrapperOf.delete(t);
+          }
           const foundRhs = taintsIn(rhs, curLine);
           const coercePat = python ? PY_NOSQL_COERCE_RE : NOSQL_COERCE_RE;
           const coercedRhs = foundRhs.length > 0 && taintsIn(rhs, curLine, 0, coercePat).length === 0;

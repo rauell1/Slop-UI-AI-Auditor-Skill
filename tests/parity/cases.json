@@ -574,5 +574,76 @@
       "repo.ts": "export function byId(db: any, id: string) {\n  return db.query(`SELECT * FROM users WHERE id = ${id}`);\n}\n",
       "route.ts": "import { byId } from './repo';\napp.get('/users/:id', (req, res) => byId(db, req.params.id));\n"
     }
+  },
+  {
+    "name": "guard-url-allowlist-js",
+    "suite": "round3",
+    "files": {
+      "server/proxy_safe.ts": "app.get('/proxy', async (req, res) => {\n  const target = new URL(String(req.query.u));\n  if (!ALLOWED_HOSTS.has(target.hostname)) return res.status(400).end();\n  const r = await fetch(target, { signal: AbortSignal.timeout(5000) });\n  res.json(await r.json());\n});\n"
+    }
+  },
+  {
+    "name": "guard-url-nonexit-js",
+    "suite": "round3",
+    "files": {
+      "server/proxy_log.ts": "app.get('/proxy', async (req, res) => {\n  const target = new URL(String(req.query.u));\n  if (!ALLOWED_HOSTS.has(target.hostname)) console.warn('unexpected host');\n  const r = await fetch(target, { signal: AbortSignal.timeout(5000) });\n  res.json(await r.json());\n});\n"
+    },
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "server/proxy_log.ts"
+  },
+  {
+    "name": "guard-path-resolve-js",
+    "suite": "round3",
+    "files": {
+      "server/files_safe.ts": "app.get('/file', (req, res) => {\n  const p = path.resolve('/srv/files', String(req.query.f));\n  if (!p.startsWith('/srv/files/')) return res.status(400).end();\n  res.send(fs.readFileSync(p));\n});\n"
+    }
+  },
+  {
+    "name": "guard-path-unresolved-js",
+    "suite": "round3",
+    "files": {
+      "server/files_prefix.ts": "app.get('/file', (req, res) => {\n  const p = '/srv/files/' + req.query.f;\n  if (!p.startsWith('/srv/files/')) return res.status(400).end();\n  res.send(fs.readFileSync(p));\n});\n"
+    },
+    "expected_rule": "path-traversal-user-input",
+    "expected_file": "server/files_prefix.ts"
+  },
+  {
+    "name": "guard-redirect-relative-js",
+    "suite": "round3",
+    "files": {
+      "server/next_safe.ts": "app.get('/login/done', (req, res) => {\n  const next = String(req.query.next);\n  if (!next.startsWith('/') || next.startsWith('//')) return res.redirect('/');\n  res.redirect(next);\n});\n"
+    }
+  },
+  {
+    "name": "guard-redirect-slash-only-js",
+    "suite": "round3",
+    "files": {
+      "server/next_slash.ts": "app.get('/login/done', (req, res) => {\n  const next = String(req.query.next);\n  if (!next.startsWith('/')) return res.redirect('/');\n  res.redirect(next);\n});\n"
+    },
+    "expected_rule": "open-redirect-user-input",
+    "expected_file": "server/next_slash.ts"
+  },
+  {
+    "name": "guard-py-url-allowlist",
+    "suite": "round3",
+    "files": {
+      "app/proxy_safe.py": "import requests\nfrom urllib.parse import urlparse\nfrom flask import request, abort\n\n\ndef proxy():\n    u = request.args['u']\n    if urlparse(u).hostname not in ALLOWED_HOSTS:\n        abort(400)\n    return requests.get(u, timeout=3).text\n"
+    }
+  },
+  {
+    "name": "guard-py-url-nonexit",
+    "suite": "round3",
+    "files": {
+      "app/proxy_log.py": "import requests\nfrom urllib.parse import urlparse\nfrom flask import request\n\n\ndef proxy():\n    u = request.args['u']\n    if urlparse(u).hostname not in ALLOWED_HOSTS:\n        print('unexpected host')\n    return requests.get(u, timeout=3).text\n"
+    },
+    "expected_rule": "ssrf-user-controlled-url",
+    "expected_file": "app/proxy_log.py"
+  },
+  {
+    "name": "guard-py-realpath",
+    "suite": "round3",
+    "files": {
+      "app/files_safe.py": "import os\nfrom flask import request\n\nBASE = '/srv/files/'\n\n\ndef read_file():\n    p = os.path.realpath(os.path.join(BASE, request.args['f']))\n    if not p.startswith(BASE):\n        raise ValueError('outside base')\n    with open(p) as fh:\n        return fh.read()\n"
+    }
   }
 ]

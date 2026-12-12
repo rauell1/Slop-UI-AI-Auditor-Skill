@@ -1051,14 +1051,112 @@ JS_DESTRUCT_RE = re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s*\{([^}]*)\}\
 JS_REASSIGN_RE = re.compile(r"^\s*([A-Za-z_$][\w$]*)\s*\+?=(?![=>])(.*)$")
 PY_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?::[^=]+)?\+?=(?!=)(.*)$")
 PY_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+\w+")
-JS_REGEX_GUARD_RE = re.compile(r"^\s*if\s*\(\s*!.*?\.(?:test|match)\s*\(\s*([A-Za-z_$][\w$]*)\s*\)")
-PY_REGEX_GUARD_RE = re.compile(
-    r"^\s*if\s+not\s+(?:re\.(?:match|fullmatch)|[A-Za-z_][\w.]*\.(?:match|fullmatch))\s*\([^)]*,\s*([A-Za-z_]\w*)\s*\)"
-)
 JS_CALLBACK_BIND_RE = re.compile(
     r"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(?:map|forEach|flatMap|filter|some|every)\s*\(\s*"
     r"(?:async\s+)?(?:\(\s*([A-Za-z_$][\w$]*)[^)]*\)|([A-Za-z_$][\w$]*))\s*=>"
 )
+# Validation guards: an `if` that checks a tainted value against an allowlist, a confined base
+# path, a relative-path rule or a regex, and leaves the code path when the check fails, makes
+# that value safe for the rest of the block. Checks that do not exit (only log) change nothing.
+JS_IF_HEAD_RE = re.compile(r"^\s*(?:\}\s*else\s+)?if\s*\(")
+PY_IF_HEAD_RE = re.compile(r"^\s*(?:el)?if\s+(.+?):\s*(.*)$")
+JS_EXIT_START_RE = re.compile(r"^\s*(?:return|throw|continue|break)\b")
+JS_EXIT_IN_BODY_RE = re.compile(r"(?:^|[;{}\n])\s*(?:return|throw|continue|break)\b")
+PY_EXIT_RE = re.compile(r"^\s*(?:return|raise|continue|break|abort\s*\(|flask\.abort\s*\(|sys\.exit\s*\()")
+# Values assigned from these calls are resolved paths (safe to confine with startsWith).
+RESOLVED_PATH_RE = re.compile(
+    r"\b(?:path\.resolve|fs\.realpathSync(?:\.native)?|os\.path\.realpath|os\.path\.abspath|realpath)\s*\("
+    r"|\)\s*\.\s*resolve\s*\(\s*\)"
+)
+# Pattern rules that flag the line building a value; a later exiting guard on it withdraws them.
+GUARD_CLEARS_RULES = ("path-traversal-user-input", "ssrf-user-controlled-url", "open-redirect-user-input")
+# `u = new URL(v)` / `p = urlparse(v)`: validating the parsed value also validates `v`.
+URL_WRAPPER_RE = re.compile(r"^\s*(?:await\s+)?(?:new\s+URL|urlparse|urlsplit|urllib\.parse\.urlparse|URL)\s*\(\s*([A-Za-z_$][\w$]*)\s*[,)]")
+
+
+def _guard_condition_validates(cond: str, var: str, python: bool, resolved: Set[str]) -> bool:
+    """True when `cond` (raw source of the if condition) is a failed-validation test for `var`."""
+    v = re.escape(var)
+    attr = r"(?:\s*\.\s*(?:hostname|host|origin|protocol|netloc|scheme))?"
+    if python:
+        if re.search(rf"\b{v}\b[^:]*?\bnot\s+in\s+[A-Za-z_][\w.]*\s*$", cond.strip()):
+            return True  # `urlparse(u).hostname not in ALLOWED`, `name not in OPTIONS`
+        if re.search(rf"^\s*not\s+(?:re\.(?:match|fullmatch)|[A-Za-z_][\w.]*\.(?:match|fullmatch))\s*\([^)]*,\s*{v}\s*\)", cond):
+            return True
+        if re.search(rf"\bnot\s+(?:os\.path\.(?:realpath|abspath)\s*\(\s*{v}\s*\)|{v})\s*\.\s*startswith\s*\(", cond):
+            if var in resolved or re.search(rf"os\.path\.(?:realpath|abspath)\s*\(\s*{v}\s*\)", cond):
+                return True
+            if re.search(r"""startswith\s*\(\s*['"]/['"]\s*\)""", cond) and re.search(rf"""{v}\s*\.\s*startswith\s*\(\s*['"]//['"]""", cond):
+                return True
+        if re.search(rf"\bnot\s+{v}\s*\.\s*is_relative_to\s*\(", cond) and var in resolved:
+            return True
+        return False
+    if re.search(rf"!\s*[\w$.\[\]'\"]+\s*\.\s*(?:has|includes)\s*\(\s*{v}{attr}\s*\)", cond):
+        return True  # `!ALLOWED.has(u.hostname)`, `!['a', 'b'].includes(v)`
+    if re.search(rf"!\s*(?:/(?:\\.|[^/\n])+/[a-z]*|[\w$.]+)\s*\.\s*test\s*\(\s*{v}{attr}\s*\)", cond):
+        return True  # `!/^[a-z]+$/.test(v)`
+    if re.search(rf"!\s*{v}\s*\.\s*match\s*\(", cond):
+        return True
+    if re.search(rf"!\s*{v}\s*\.\s*startsWith\s*\(", cond):
+        if var in resolved:
+            return True  # `!p.startsWith(BASE)` after `p = path.resolve(...)`
+        if re.search(r"""startsWith\s*\(\s*['"`]/['"`]\s*\)""", cond) and re.search(rf"""{v}\s*\.\s*startsWith\s*\(\s*['"`]//['"`]""", cond):
+            return True  # relative-only redirect: `!v.startsWith('/') || v.startsWith('//')`
+    if re.fullmatch(rf"""\s*{v}{attr}\s*!==?\s*['"`][^'"`]*['"`](?:\s*&&\s*{v}{attr}\s*!==?\s*['"`][^'"`]*['"`])*\s*""", cond):
+        return True  # `v !== 'a' && v !== 'b'`
+    return False
+
+
+def _guard_validated_vars(
+    code: str,
+    content: str,
+    code_lines: List[str],
+    line_starts: List[int],
+    idx: int,
+    python: bool,
+    candidates: Iterable[str],
+    resolved: Set[str],
+) -> List[str]:
+    """Names among `candidates` that the `if` on line `idx` validates (with an exiting body)."""
+    ln = code_lines[idx]
+    if python:
+        m = PY_IF_HEAD_RE.match(ln)
+        if not m:
+            return []
+        tail = m.group(2)
+        exits = bool(PY_EXIT_RE.match(tail)) if tail.strip() else False
+        if not tail.strip():
+            indent = len(ln) - len(ln.lstrip())
+            for k in range(idx + 1, min(idx + 4, len(code_lines))):
+                nxt = code_lines[k]
+                if not nxt.strip():
+                    continue
+                exits = (len(nxt) - len(nxt.lstrip())) > indent and bool(PY_EXIT_RE.match(nxt))
+                break
+        if not exits:
+            return []
+        start = line_starts[idx] + ln.index("if") + 2
+        cond = content[start: line_starts[idx] + m.end(1)]
+    else:
+        m = JS_IF_HEAD_RE.match(ln)
+        if not m:
+            return []
+        start = line_starts[idx] + m.end()
+        cond_code = _extract_args(code, start, False, False)
+        after = start + len(cond_code) + 1
+        rest = code[after: after + 600]
+        if rest.lstrip().startswith("{"):
+            brace = after + rest.index("{")
+            body = _extract_args(code, brace + 1, False, False)
+            exits = bool(JS_EXIT_IN_BODY_RE.search(body))
+        else:
+            exits = bool(JS_EXIT_START_RE.match(rest))
+        if not exits:
+            return []
+        cond = content[start: start + len(cond_code)]
+    return [v for v in candidates if _name_re(v).search(cond) and _guard_condition_validates(cond, v, python, resolved)]
+
+
 PY_FOR_LOOP_RE = re.compile(r"^\s*(?:async\s+)?for\s+([A-Za-z_]\w*)\s+in\s+(.+?)\s*:")
 PY_COMP_FOR_RE = re.compile(r"\bfor\s+([A-Za-z_]\w*)\s+in\s+([^\]\)\}]+)")
 LOCALS_WRITE_RE = re.compile(r"^\s*(?:req|res)\.locals\.([A-Za-z_$][\w$]*)\s*=(?!=)(.*)$")
@@ -2488,6 +2586,10 @@ def analyze_repository_taint(
         sinks = PY_TAINT_SINKS if python else JS_TAINT_SINKS
         tainted: Dict[str, Taint] = dict(initial)
         nosql_safe_vars: Set[str] = set()
+        resolved_vars: Set[str] = set()
+        wrapper_of: Dict[str, str] = {}
+        validated_vars: Set[str] = set()
+        source_line_of: Dict[str, int] = {}
         instances: Dict[str, str] = {}
         hits: List[Hit] = []
         returned: Set[Optional[int]] = set()
@@ -2582,11 +2684,28 @@ def analyze_repository_taint(
                     continue
             raw = lines[idx] if idx < len(lines) else ""
 
-            # Track regex validation guards (`if (!/^[a-z]+$/.test(v)) return;`)
-            gm = PY_REGEX_GUARD_RE.match(ln) if python else JS_REGEX_GUARD_RE.match(ln)
-            if gm and gm.group(1) in tainted:
-                del tainted[gm.group(1)]
-                nosql_safe_vars.discard(gm.group(1))
+            # Validation guards (`if (!ALLOWED.has(u.hostname)) return;`, regex, confinement checks)
+            if tainted and ("if" in ln):
+                for gv in _guard_validated_vars(
+                    code, content, code_lines, line_starts, idx, python, list(tainted), resolved_vars
+                ):
+                    for name in (gv, wrapper_of.get(gv)):
+                        if name and name in tainted:
+                            del tainted[name]
+                            nosql_safe_vars.discard(name)
+                            validated_vars.add(name)
+                            # The pattern rules flag the line that built the value; it is checked now.
+                            if name in source_line_of:
+                                built = source_line_of[name]
+                                # A sink inside the expression that built the value (`p = path.resolve(.., req.query.f)`)
+                                # is covered by the check too.
+                                hits[:] = [
+                                    h for h in hits
+                                    if not (h[1] == mod.rel and h[2] + 1 == built and h[0].rule_id in GUARD_CLEARS_RULES)
+                                ]
+                                if not in_function:
+                                    for rid in GUARD_CLEARS_RULES:
+                                        cleared.setdefault(mod.rel, set()).add((built, rid))
 
             # Track inline Python comprehension / for-loop iteration over tainted collections
             if python:
@@ -2670,7 +2789,10 @@ def analyze_repository_taint(
                             continue
                         found = taints_in(args, cur_line, 0, sink.extra_sanitizer)
                         if not found:
-                            if not in_function and REQUEST_SOURCE_RE.search(args):
+                            if not in_function and (
+                                REQUEST_SOURCE_RE.search(args)
+                                or any(_name_re(v).search(args) for v in validated_vars)
+                            ):
                                 cleared.setdefault(mod.rel, set()).add((cur_line, sink.rule_id))
                             continue
                         for via, root, src_steps, ip_only in found:
@@ -2763,6 +2885,26 @@ def analyze_repository_taint(
                                 targets = [m.group(1)]
                                 rhs = m.group(2) if len(stmts) > 1 else rhs_from(idx, m.group(2))
                 if targets:
+                    for t in targets:
+                        validated_vars.discard(t)
+                        if REQUEST_SOURCE_RE.search(rhs):
+                            source_line_of[t] = cur_line
+                        elif t in source_line_of and not any(_name_re(o).search(rhs) for o in source_line_of if o != t):
+                            del source_line_of[t]
+                        else:
+                            for o in list(source_line_of):
+                                if o != t and _name_re(o).search(rhs):
+                                    source_line_of[t] = source_line_of[o]
+                                    break
+                        if RESOLVED_PATH_RE.search(rhs):
+                            resolved_vars.add(t)
+                        else:
+                            resolved_vars.discard(t)
+                        wm = URL_WRAPPER_RE.match(rhs)
+                        if wm and wm.group(1) in tainted:
+                            wrapper_of[t] = wm.group(1)
+                        else:
+                            wrapper_of.pop(t, None)
                     found_rhs = taints_in(rhs, cur_line)
                     coerce_pat = PY_NOSQL_COERCE_RE if python else NOSQL_COERCE_RE
                     coerced_rhs = bool(found_rhs) and not taints_in(rhs, cur_line, 0, coerce_pat)
