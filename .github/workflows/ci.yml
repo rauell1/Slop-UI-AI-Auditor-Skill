@@ -77,3 +77,32 @@ jobs:
           key: corpus-${{ hashFiles('tests/corpus/corpus.json') }}
       - name: Findings per rule on pinned real-world repositories match tests/corpus/expected.json
         run: python3 scripts/update_corpus_snapshot.py --check
+
+  runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Install Playwright and Chromium for the verifier's browser checks
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+      - name: Start vite preview
+        run: |
+          npx vite preview --port 4173 --strictPort > preview.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -fsS -o /dev/null http://localhost:4173 && exit 0
+            sleep 1
+          done
+          cat preview.log
+          exit 1
+      - name: Run verify_runtime.mjs against the built workbench
+        run: |
+          node skills/slop-ui-ai-auditor/scripts/verify_runtime.mjs http://localhost:4173 --fail-on medium
+          node skills/slop-ui-ai-auditor/scripts/verify_runtime.mjs http://localhost:4173 --format json > runtime.json
+          node -e "const r = require('./runtime.json'); if (r.browser?.status !== 'verified') { console.error('Headless browser checks did not run:', r.browser?.status); process.exit(1); } if (r.browser.consoleErrors.length) { console.error(r.browser.consoleErrors); process.exit(1); } console.log('browser checks verified, no console errors');"
