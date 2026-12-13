@@ -129,6 +129,35 @@ const MAX_UPLOAD_FILE_BYTES = 512 * 1024;
 
 const DUPLICATE_NAME_RE =
   /(?:^|[._-])(v2|v3|old|bak|backup|copy|legacy|temp|tmp|new|unused)(?:[._-]|$)/i;
+const DUPLICATE_MARKER_RE = /(?:^|[._-])(?:v2|v3|old|bak|backup|copy|legacy|temp|tmp|new|unused)(?=[._-]|$)/gi;
+
+/** `Button-old` -> `button`, `app-v2.controller` -> `app.controller`: the name the copy shadows. */
+export function duplicateOriginalStem(stem: string): string {
+  return stem.replace(DUPLICATE_MARKER_RE, '').replace(/^[._-]+|[._-]+$/g, '').toLowerCase();
+}
+
+const splitStem = (path: string): [string, string] => {
+  const norm = path.replace(/\\/g, '/');
+  const slash = norm.lastIndexOf('/');
+  const folder = slash >= 0 ? norm.slice(0, slash) : '';
+  const name = slash >= 0 ? norm.slice(slash + 1) : norm;
+  const dot = name.lastIndexOf('.');
+  return [folder, dot > 0 ? name.slice(0, dot) : name];
+};
+
+/** Keep a duplicate-filename finding only when the file it seems to copy sits next to it. */
+export function filterDuplicateFindings(findings: ScanFinding[], paths: string[]): ScanFinding[] {
+  const stems = new Set(paths.map((p) => {
+    const [folder, stem] = splitStem(p);
+    return `${folder}\u0000${stem.toLowerCase()}`;
+  }));
+  return findings.filter((f) => {
+    if (f.ruleId !== 'duplicate-filename') return true;
+    const [folder, stem] = splitStem(f.file ?? '');
+    const original = duplicateOriginalStem(stem);
+    return original !== '' && stems.has(`${folder}\u0000${original}`);
+  });
+}
 
 interface JsonLineRule {
   rule_id: string;
@@ -275,7 +304,7 @@ export function scanCodeSnippet(
       line: 1,
       message: 'Suspicious versioned/backup filename; check for orphaned duplicate module',
       remediation: 'Verify live imports across the repository and consolidate or delete the duplicate file.',
-      snippet: filename,
+      snippet: base,
     });
   }
 
@@ -394,6 +423,8 @@ export function scanCodeSnippet(
     const multilineCatchRe = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\n\s*\}/g;
     for (const match of strippedComments.matchAll(multilineCatchRe)) {
       const idx = match.index ?? 0;
+      // A comment in the block explains why the error is ignored.
+      if (code.slice(idx, idx + match[0].length) !== match[0]) continue;
       const lineNo = strippedComments.slice(0, idx).split('\n').length;
       findings.push({
         id: `${filename}-multiline-silent-catch-${lineNo}-${findings.length}`,
@@ -602,6 +633,10 @@ export function scanProjectFiles(
     const fileFindings = scanCodeSnippet(file.path, file.content, taintByFile.get(file.path), suppressions);
     allFindings.push(...fileFindings);
   }
+
+  const keptFindings = filterDuplicateFindings(allFindings, files.map((f) => f.path));
+  allFindings.length = 0;
+  allFindings.push(...keptFindings);
 
   allFindings.sort((a, b) => {
     const sevDiff = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];

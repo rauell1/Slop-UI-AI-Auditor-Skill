@@ -26,7 +26,6 @@
   "express": {
     "command-eval-sink": 2,
     "dangerous-html": 2,
-    "duplicate-filename": 1,
     "header-injection-user-input": 2,
     "html-missing-meta-description": 2,
     "open-redirect-user-input": 4,
