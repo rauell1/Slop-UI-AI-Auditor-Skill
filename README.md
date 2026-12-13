@@ -2,12 +2,13 @@
 
 [![Release](https://img.shields.io/github/v/release/rauell1/Slop-UI-AI-Auditor-Skill)](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/releases/latest)
 [![CI](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/actions/workflows/ci.yml/badge.svg)](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 > **About:** Agent Skill, zero-dependency CLI and GitHub Action that audits AI-built apps for security holes, AI slop, SEO and UI/UX issues, with request-input taint tracking, SARIF output and baselines.
 >
 > **Topics:** `agent-skills` · `skill-md` · `claude-code` · `codex` · `gemini-cli` · `cursor` · `ai-coding` · `ai-slop` · `code-audit` · `security-audit` · `sast` · `taint-analysis` · `static-analysis` · `sarif` · `github-actions` · `api-security` · `ui-ux` · `seo` · `core-web-vitals` · `design-systems`
 
-Built on the open `SKILL.md` standard with progressive disclosure, a zero-dependency Python 3 pre-scanner (with CI/CD severity gates and `.slopignore`), and a local-only React + Tailwind workbench.
+Built on the open [Agent Skills (`SKILL.md`) specification](https://agentskills.io/specification) with progressive disclosure, a Claude Code plugin marketplace manifest, agent-level trigger and audit evals, a zero-dependency Python 3 pre-scanner (with CI/CD severity gates and `.slopignore`), and a local-only React + Tailwind workbench.
 
 > **Tip (GitHub sidebar):** GitHub does not sync the **About** description or **Topics** from committed files. Set them with the gear icon next to **About** on the repository page, or run this once (GitHub CLI, any shell):
 > ```bash
@@ -16,10 +17,20 @@ Built on the open `SKILL.md` standard with progressive disclosure, a zero-depend
 
 ## Quick Start
 
-1. **Get the skill.** Download `slop-ui-ai-auditor.zip` from the [latest release](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/releases/latest) and unzip it into your agent's skills folder (see [Drop-In Installation](#drop-in-installation-across-agents)).
-2. **Ask your agent** to "use the slop-ui-ai-auditor skill on this repository" (full prompt in [Example Agent Prompt](#example-agent-prompt)).
-3. **Or run the scanner directly:** `python3 slop-ui-ai-auditor/scripts/scan_slop.py . --fail-on high` (Python 3.8+, nothing to install).
-4. **Or gate pull requests** with `uses: rauell1/Slop-UI-AI-Auditor-Skill@v1` (see [Reusable GitHub Action](#reusable-github-action)).
+1. **Install across any supported agent (`skills.sh` CLI):**
+   ```bash
+   npx skills add rauell1/Slop-UI-AI-Auditor-Skill
+   ```
+   Works with **Antigravity, Codex, GitHub Copilot, Cursor, Gemini CLI, and Claude Code** (auto-detects your agents and installs into `.agents/skills/` or each tool's native folder).
+2. **Or install via Claude Code plugin marketplace:**
+   ```text
+   /plugin marketplace add rauell1/Slop-UI-AI-Auditor-Skill
+   /plugin install slop-ui-ai-auditor@slop-ui-ai-auditor
+   ```
+3. **Or drop in manually:** Download `slop-ui-ai-auditor.zip` from the [latest release](https://github.com/rauell1/Slop-UI-AI-Auditor-Skill/releases/latest) and unzip it into your agent's skills folder (see [Drop-In Installation](#drop-in-installation-across-agents)).
+4. **Ask your agent** to "use the slop-ui-ai-auditor skill on this repository" (full prompt in [Example Agent Prompt](#example-agent-prompt)).
+5. **Or run the scanner directly:** `python3 slop-ui-ai-auditor/scripts/scan_slop.py . --fail-on high` (Python 3.8+, nothing to install).
+6. **Or gate pull requests** with `uses: rauell1/Slop-UI-AI-Auditor-Skill@v1` (see [Reusable GitHub Action](#reusable-github-action)).
 
 ## What It Covers (and What It Does Not)
 
@@ -55,7 +66,8 @@ AI coding tools move fast, but repeated prompts often leave behind dead duplicat
 
 ```text
 skills/slop-ui-ai-auditor/
-├── SKILL.md                                # Core 5-phase workflow & progressive disclosure entrypoint
+├── SKILL.md                                # Core 5-phase workflow & agentskills.io frontmatter entrypoint
+├── LICENSE.txt                             # Self-contained MIT license for marketplace & ZIP distribution
 ├── references/
 │   ├── security-and-api-audit.md           # Auth, injection/XSS/CSRF, CORS/rate limits, AI safety & deps
 │   ├── domain-design-blueprints.md         # README-first discovery, brand preservation & 5 industry sets
@@ -64,17 +76,21 @@ skills/slop-ui-ai-auditor/
 │   └── ai-and-slop-audit.md                # Dead/duplicate fixes, no-ops, async timeouts & schema contracts
 ├── rules/
 │   └── rules.json                          # Single source of truth for line rules and JS/Python taint sinks
-└── scripts/
-    ├── scan_slop.py                        # Zero-dep Python 3.8+ AST, multi-line & cross-file taint pre-scanner (SARIF/baseline/watch/jobs)
-    ├── benchmark_scanner.py                # Automated Precision/Recall/F1 suite (195 fixtures) + 3,000-file graph throughput benchmark
-    └── verify_runtime.mjs                  # Zero-dep Node 18+ HTTP header, SEO, TTFB & optional Playwright verifier
+├── scripts/
+│   ├── scan_slop.py                        # Zero-dep Python 3.8+ AST, multi-line & cross-file taint pre-scanner (SARIF/baseline/watch/jobs)
+│   ├── benchmark_scanner.py                # Automated Precision/Recall/F1 suite (195 fixtures) + 3,000-file graph throughput benchmark
+│   └── verify_runtime.mjs                  # Zero-dep Node 18+ HTTP header, SEO, TTFB & optional Playwright verifier
+└── evals/
+    ├── trigger-evals.json                  # 20 balanced should-trigger / should-not-trigger agent prompts
+    ├── evals.json                          # 4 end-to-end audit grading tasks with verifiable expectations
+    └── fixtures/                           # Self-contained sample files for agent audit evaluation
 ```
 
 ---
 
 ## Interactive Workbench Features
 
-- **Skill Package Explorer:** Browse all 10 skill files (including `rules/rules.json`) in rendered Markdown preview or line-numbered raw source, copy individual files, or export the complete `slop-ui-ai-auditor.zip` bundle in one click.
+- **Skill Package Explorer:** Browse all 11 bundled skill files (including `rules/rules.json` and `LICENSE.txt`) in rendered Markdown preview or line-numbered raw source, copy individual files, or export the complete `slop-ui-ai-auditor.zip` bundle in one click.
 - **Domain Blueprints & README Auto-Detector:** Paste or upload a project's `README.md` to automatically detect the matching industry blueprint, extract existing CSS brand colors, inspect typography/palette/UX structures, and send presets straight to the Prompt Builder.
 - **4-Domain Interactive Audit Checklist:** Searchable, filterable checklists parsed directly from the reference playbooks (`Security & APIs`, `21st-C UI/UX`, `Performance & SEO`, `AI & Slop`) with local progress persistence and Markdown sign-off export.
 - **Real-Time Security, SEO & Slop Scanner:** Audit single snippets, connect a local project folder with **Live Folder Watch** (auto-re-scans whenever you save files in your editor), or paste any **public GitHub repository URL** to scan live metadata (including missing GitHub About/Topics checks), inspect clickable cross-file taint traces (`source` -> `call` -> `return` -> `sink`) with jump-to-line viewing, review inline `slop-ignore` suppressions, auto-detect industry/brand tokens, and export `.md` or `.json` reports. Scanning runs in a Web Worker with per-batch progress and a Cancel button, so a 3,000-file folder never freezes the page. The findings panel exports **JSON**, **SARIF 2.1.0** and a **baseline** in exactly the formats `scan_slop.py` writes (checked in CI by `scripts/export-parity.ts`), and **Load baseline** hides findings already listed in a CLI or browser baseline file.
@@ -86,15 +102,16 @@ skills/slop-ui-ai-auditor/
 
 ## Drop-In Installation Across Agents
 
-Copy `skills/slop-ui-ai-auditor/` (or unzip the downloaded bundle) into your repository or global skills directory:
+Run `npx skills add rauell1/Slop-UI-AI-Auditor-Skill`, or copy `skills/slop-ui-ai-auditor/` (or unzip the downloaded bundle) into your repository or global skills directory. Committing to `.agents/skills/slop-ui-ai-auditor/` works across Antigravity, Codex, GitHub Copilot, and Cursor at once:
 
 | Agent / Ecosystem | Project-Local Path | Global User Path |
 | :--- | :--- | :--- |
 | **Open Standard (Repo-Shared)** | `.agents/skills/slop-ui-ai-auditor/` | `~/.agents/skills/slop-ui-ai-auditor/` |
-| **Claude Code** | `.claude/skills/slop-ui-ai-auditor/` | `~/.claude/skills/slop-ui-ai-auditor/` |
-| **Codex CLI** | `.agents/skills/slop-ui-ai-auditor/` | `~/.codex/skills/slop-ui-ai-auditor/` |
-| **Gemini CLI / Antigravity** | `.gemini/skills/slop-ui-ai-auditor/` | `~/.gemini/skills/slop-ui-ai-auditor/` |
-| **Cursor** | `.cursor/skills/slop-ui-ai-auditor/` | `~/.cursor/skills/slop-ui-ai-auditor/` |
+| **Google Antigravity & Gemini CLI** | `.agents/skills/slop-ui-ai-auditor/` (or `.gemini/skills/`, `.agent/skills/`) | `~/.gemini/skills/slop-ui-ai-auditor/` |
+| **OpenAI Codex CLI** | `.agents/skills/slop-ui-ai-auditor/` | `~/.codex/skills/slop-ui-ai-auditor/` |
+| **GitHub Copilot (VS Code / CLI)** | `.github/skills/slop-ui-ai-auditor/` (or `.agents/skills/`) | `~/.copilot/skills/slop-ui-ai-auditor/` |
+| **Claude Code** | `.claude/skills/slop-ui-ai-auditor/` (or `/plugin marketplace add`) | `~/.claude/skills/slop-ui-ai-auditor/` |
+| **Cursor** | `.cursor/skills/slop-ui-ai-auditor/` (or `.agents/skills/`) | `~/.cursor/skills/slop-ui-ai-auditor/` |
 
 ---
 
@@ -224,7 +241,7 @@ npx tsx scripts/check-rules-sync.ts
 # After editing rules/rules.json, refresh the built-in copy inside scan_slop.py
 python3 scripts/embed_rules.py
 
-# Python unit tests (cross-file taint, audit regressions, rules sync, SARIF, baselines, inline ignore, watch cache, --jobs, --changed-since, --version)
+# Python unit tests (taint, rules sync, SARIF, baselines, inline ignore, watch cache, --jobs, --changed-since, --version, agentskills.io spec & eval schemas)
 python3 -m unittest discover -s skills/slop-ui-ai-auditor/tests -v
 
 # Browser exports (JSON, SARIF, baseline) must equal the CLI output for every fixture
@@ -248,3 +265,7 @@ rules (it prints a note on stderr, and JSON reports show `"rules_source": "embed
 `SLOP_RULES_JSON=/path/to/rules.json` to use a custom rules file. A rules file that exists but
 cannot be read stops the scan with a clear message rather than being skipped. The unit tests and CI
 fail if the built-in copy differs from `rules/rules.json`; run `python3 scripts/embed_rules.py` to refresh it.
+
+## License
+
+MIT License. See [LICENSE](LICENSE) (or [skills/slop-ui-ai-auditor/LICENSE.txt](skills/slop-ui-ai-auditor/LICENSE.txt) inside the standalone skill package).

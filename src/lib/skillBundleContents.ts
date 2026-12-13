@@ -8,6 +8,7 @@ import scanScriptRaw from '../../skills/slop-ui-ai-auditor/scripts/scan_slop.py?
 import rulesJsonRaw from '../../skills/slop-ui-ai-auditor/rules/rules.json?raw';
 import benchmarkScriptRaw from '../../skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py?raw';
 import runtimeVerifierRaw from '../../skills/slop-ui-ai-auditor/scripts/verify_runtime.mjs?raw';
+import licenseTxtRaw from '../../skills/slop-ui-ai-auditor/LICENSE.txt?raw';
 
 /**
  * Lazy-loaded raw file contents for the skill package.
@@ -25,4 +26,5 @@ export const SKILL_FILE_CONTENTS: Record<string, string> = {
   'script-scan': scanScriptRaw,
   'script-benchmark': benchmarkScriptRaw,
   'script-runtime-verify': runtimeVerifierRaw,
+  'license-txt': licenseTxtRaw,
 };

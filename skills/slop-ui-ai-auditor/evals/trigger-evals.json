@@ -1,0 +1,82 @@
+[
+  {
+    "query": "Audit this Express and React repository before launch. Catch security holes, leftover AI slop, and weak UI states, then fix and verify everything.",
+    "should_trigger": true
+  },
+  {
+    "query": "Previous AI sessions left duplicate components, no-op button handlers, and swallowed catch blocks across src/. Clean up the dead code and fix the real root causes.",
+    "should_trigger": true
+  },
+  {
+    "query": "Review our Flask API endpoints in app/routes/ for SQL injection, SSRF, wildcard CORS, and missing authentication checks, and harden them.",
+    "should_trigger": true
+  },
+  {
+    "query": "Our pediatric clinic web app looks generic and dated. Read README.md first so you preserve our brand colors, then redesign the portal into a clean 21st-century UI.",
+    "should_trigger": true
+  },
+  {
+    "query": "Check our Next.js storefront for Core Web Vitals regressions, missing OpenGraph metadata, unoptimized hero images, and 360px mobile overflow.",
+    "should_trigger": true
+  },
+  {
+    "query": "Audit our LLM chat worker in services/assistant.ts for prompt injection risks, missing request timeouts, unvalidated JSON responses, and runaway token costs.",
+    "should_trigger": true
+  },
+  {
+    "query": "Run a deterministic security pre-scan on this TypeScript monorepo, generate a SARIF report for GitHub Code Scanning, and create a baseline file for existing issues.",
+    "should_trigger": true
+  },
+  {
+    "query": "Do an audit-only security and API review of our Go and PHP services. Give me a prioritized Critical-to-Low findings table and patch plan without editing any files.",
+    "should_trigger": true
+  },
+  {
+    "query": "Our Vue 3 dashboard has horizontal scrolling on mobile, low-contrast buttons, nested cards inside cards, and raw v-html rendering. Audit and fix the UI and XSS risks.",
+    "should_trigger": true
+  },
+  {
+    "query": "Inspect our repository lockfiles, HTTP security headers, rate limiting, and CSRF protections, then run typecheck, lint, tests, and build to verify the fixes.",
+    "should_trigger": true
+  },
+  {
+    "query": "Explain the conceptual difference between CSRF and SSRF with a short sequence diagram I can share at our team lunch-and-learn.",
+    "should_trigger": false
+  },
+  {
+    "query": "Build a brand new Rust CLI tool from scratch that reads CSV files and converts them into Apache Parquet format.",
+    "should_trigger": false
+  },
+  {
+    "query": "Write three short launch posts and a 100-word newsletter blurb announcing our new annual billing plan.",
+    "should_trigger": false
+  },
+  {
+    "query": "Merge these four quarterly PDF invoices into one document and export the line-item totals into an Excel spreadsheet.",
+    "should_trigger": false
+  },
+  {
+    "query": "Implement Dijkstra's shortest path algorithm in Python and explain its time complexity using a binary heap.",
+    "should_trigger": false
+  },
+  {
+    "query": "How do I interactively rebase the last five Git commits and squash two of them without losing my stashed work?",
+    "should_trigger": false
+  },
+  {
+    "query": "Write a unit test in Vitest for our pure addBusinessDays(date, count) utility function covering weekends.",
+    "should_trigger": false
+  },
+  {
+    "query": "Help me brainstorm a normalized PostgreSQL schema for a multi-tenant equipment rental marketplace before we write any code.",
+    "should_trigger": false
+  },
+  {
+    "query": "Give me an ffmpeg command to trim a 1080p MP4 clip from 00:15 to 00:45 and remove the audio track.",
+    "should_trigger": false
+  },
+  {
+    "query": "Create a minimalist monochrome SVG illustration of a lighthouse that I can use as a desktop wallpaper.",
+    "should_trigger": false
+  }
+]

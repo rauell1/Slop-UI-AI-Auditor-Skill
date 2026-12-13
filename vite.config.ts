@@ -13,13 +13,18 @@ function inlineScriptHashes(): string[] {
   );
 }
 
-const SECURITY_HEADERS = {
+const DEV_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
+};
+
+const PREVIEW_SECURITY_HEADERS = {
+  ...DEV_SECURITY_HEADERS,
   'X-Frame-Options': 'DENY',
 };
 
-// Applied to `vite preview` (the production build). The dev server keeps no CSP because HMR injects inline scripts.
+// Applied to `vite preview` (the production build). The dev server keeps no CSP or X-Frame-Options
+// because HMR injects inline scripts and AI Studio embeds the dev preview in an iframe.
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   `script-src 'self' ${inlineScriptHashes().join(' ')}`,
@@ -64,10 +69,10 @@ export default defineConfig(() => {
       },
     },
     preview: {
-      headers: { ...SECURITY_HEADERS, 'Content-Security-Policy': CONTENT_SECURITY_POLICY },
+      headers: { ...PREVIEW_SECURITY_HEADERS, 'Content-Security-Policy': CONTENT_SECURITY_POLICY },
     },
     server: {
-      headers: SECURITY_HEADERS,
+      headers: DEV_SECURITY_HEADERS,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify: file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

@@ -1,14 +1,25 @@
 ---
 name: slop-ui-ai-auditor
 description: >
-  Project-agnostic full-stack codebase auditor, security hardener,
-  performance/SEO reviewer, and domain-adaptive 21st-century UI/UX design
-  upgrader across any stack (web, frontend, backend/APIs/workers, mobile, or AI
-  pipelines). Use when asked to eliminate AI slop or broken fixes, audit and
-  harden APIs/auth/injection/XSS/CSRF/secrets/CORS/rate-limits/dependencies/AI
-  safety, improve Core Web Vitals/SEO, or read a project's README and brand
-  assets first to redesign weak interfaces into modern, industry-authentic
-  21st-century design systems with verified root-cause fixes.
+  Project-agnostic codebase auditor, security hardener, performance and SEO
+  reviewer, and README-first UI/UX upgrader across any stack (web, APIs,
+  workers, mobile, or AI pipelines). Use when asked to audit or review an
+  existing repository, remove AI slop or dead/broken fixes, harden APIs, auth,
+  injection, XSS, CSRF, SSRF, secrets, CORS, rate limits, dependencies, or AI
+  safety, improve Core Web Vitals or SEO, or redesign a weak UI into an
+  industry-authentic design system with verified root-cause fixes. Do not use
+  for greenfield feature builds from scratch, conceptual security Q&A without
+  a codebase, pure copywriting, or unrelated file-format conversions.
+license: MIT
+compatibility: >
+  Requires Python 3.8+ (standard library only) for deterministic pre-scan;
+  optional Node.js 18+ and Playwright for live runtime header, SEO, and
+  viewport overflow checks.
+metadata:
+  author: rauell1
+  version: "1.2.0"
+  repository: https://github.com/rauell1/Slop-UI-AI-Auditor-Skill
+  homepage: https://github.com/rauell1/Slop-UI-AI-Auditor-Skill
 ---
 
 # Slop, Security & Domain-Adaptive UI/UX Auditor

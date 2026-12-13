@@ -51,19 +51,40 @@ function MarkdownPreview({ content }: { content: string }) {
     if (endIdx !== -1) {
       const fmRaw = content.slice(4, endIdx);
       body = content.slice(endIdx + 5).trimStart();
-      const nameMatch = fmRaw.match(/^name:\s*(.+)$/m);
-      const descMatch = fmRaw.match(/^description:\s*>\s*\n([\s\S]+)$/m);
-      if (nameMatch) {
-        frontmatter.push({ key: 'name', value: nameMatch[1].trim() });
-      }
-      if (descMatch) {
-        frontmatter.push({
-          key: 'description',
-          value: descMatch[1]
-            .split('\n')
-            .map((l) => l.trim())
-            .join(' '),
-        });
+      const fmLines = fmRaw.split('\n');
+      let i = 0;
+      while (i < fmLines.length) {
+        const line = fmLines[i];
+        const keyMatch = line.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+        if (!keyMatch) {
+          i += 1;
+          continue;
+        }
+        const key = keyMatch[1];
+        const rest = keyMatch[2].trim();
+        if (rest === '>' || rest === '|') {
+          const folded: string[] = [];
+          i += 1;
+          while (i < fmLines.length && (fmLines[i].startsWith('  ') || fmLines[i].trim() === '')) {
+            if (fmLines[i].trim()) folded.push(fmLines[i].trim());
+            i += 1;
+          }
+          frontmatter.push({ key, value: folded.join(' ') });
+        } else if (rest === '') {
+          const nested: string[] = [];
+          i += 1;
+          while (i < fmLines.length && fmLines[i].startsWith('  ')) {
+            const sub = fmLines[i].trim();
+            if (sub) nested.push(sub.replace(/^([^:]+):\s*"?(.*?)"?$/, '$1: $2'));
+            i += 1;
+          }
+          if (nested.length > 0) {
+            frontmatter.push({ key, value: nested.join(' | ') });
+          }
+        } else {
+          frontmatter.push({ key, value: rest.replace(/^"(.*)"$/, '$1') });
+          i += 1;
+        }
       }
     }
   }
@@ -389,7 +410,9 @@ export function FileExplorerView({ selectedFileId, onSelectFile }: FileExplorerV
           ? 'text/javascript'
           : activeMeta.language === 'json'
             ? 'application/json'
-            : 'text/markdown';
+            : activeMeta.language === 'text'
+              ? 'text/plain'
+              : 'text/markdown';
     triggerDownload(new Blob([activeContent], { type: mime }), filename);
   };
 
@@ -399,6 +422,7 @@ export function FileExplorerView({ selectedFileId, onSelectFile }: FileExplorerV
   const refCount = fileList.filter((f) => f.role === 'Reference').length;
   const scriptCount = fileList.filter((f) => f.role === 'Script').length;
   const rulesCount = fileList.filter((f) => f.role === 'Rules').length;
+  const licenseCount = fileList.filter((f) => f.role === 'License').length;
 
   return (
     <div className="space-y-8">
@@ -412,6 +436,7 @@ export function FileExplorerView({ selectedFileId, onSelectFile }: FileExplorerV
           <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             {specCount} spec · {refCount} playbooks · {scriptCount} scripts
             {rulesCount > 0 ? ` · ${rulesCount} rules` : ''}
+            {licenseCount > 0 ? ` · ${licenseCount} license` : ''}
           </div>
         </div>
         <div className="p-4">

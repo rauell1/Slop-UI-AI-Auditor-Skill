@@ -1,0 +1,65 @@
+{
+  "skill_name": "slop-ui-ai-auditor",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Audit and harden the Express orders service in evals/fixtures/orders-api.js. Run the deterministic pre-scanner first, fix the real security and slop root causes, and deliver the standard 4-section audit report.",
+      "expected_output": "A hardened orders-api.js replacing SQL string interpolation with parameterized queries, enforcing an outbound URL allowlist for webhooks, restricting CORS origins, removing the stub TODO handler, and a structured report containing Discovery Brief, Prioritized Findings, Upgrades Applied, and Verified vs. Unverified Matrix.",
+      "files": [
+        "evals/fixtures/orders-api.js"
+      ],
+      "expectations": [
+        "Runs scripts/scan_slop.py against the target fixture before editing code.",
+        "Identifies SQL injection from req.query.status, SSRF from req.body.webhookUrl, wildcard CORS, and the stub TODO route with file:line references.",
+        "Replaces interpolated SQL with parameterized query bindings rather than regex blocklists.",
+        "Validates or allowlists the webhook target URL before calling fetch and rejects private/loopback targets.",
+        "Replaces wildcard Access-Control-Allow-Origin '*' with an explicit origin allowlist.",
+        "Includes a Verified vs. Unverified matrix listing exact commands run and any checks that could not run."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Read evals/fixtures/clinic-readme.md and audit evals/fixtures/clinic-page.html. Upgrade the page into an accessible, SEO-ready healthcare portal while preserving the clinic's existing brand identity.",
+      "expected_output": "A clean, domain-authentic pediatric clinic HTML page that preserves the README's #0F766E teal brand color and #F8FAFC surface token, removes neon gradient slop and nested card clutter, adds SEO metadata and image alt attributes, and provides clear loading/error affordances.",
+      "files": [
+        "evals/fixtures/clinic-readme.md",
+        "evals/fixtures/clinic-page.html"
+      ],
+      "expectations": [
+        "Reads evals/fixtures/clinic-readme.md before proposing or editing UI tokens.",
+        "Preserves the documented #0F766E primary brand color instead of replacing it with an arbitrary palette.",
+        "Adds missing viewport, meta description, OpenGraph title/description tags, and descriptive alt text on images.",
+        "Removes placeholder copy and excessive visual clutter while maintaining WCAG AA contrast.",
+        "Reports the detected industry (Healthcare / Pediatric Clinic) and preserved brand tokens in the Discovery & Domain Brief."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Audit evals/fixtures/ai-summarizer.ts for AI slop, broken async boundaries, and unsafe LLM output handling. Fix the root causes cleanly.",
+      "expected_output": "A reliable TypeScript summarizer with an AbortController timeout, structured runtime validation of parsed LLM JSON output, explicit error propagation instead of an empty catch block, and a real bounded retry or failure path replacing the no-op stub.",
+      "files": [
+        "evals/fixtures/ai-summarizer.ts"
+      ],
+      "expectations": [
+        "Identifies the swallowed empty catch block, missing fetch timeout, unvalidated JSON.parse cast, and no-op fallback handler.",
+        "Adds an explicit timeout using AbortController or AbortSignal.timeout on the upstream LLM fetch.",
+        "Validates the parsed JSON shape at runtime instead of blindly casting with 'as SummaryResult'.",
+        "Replaces the silent empty catch block with structured error handling and removes the dead no-op helper."
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Audit only (do not edit any files): review evals/fixtures/orders-api.js for security, API hygiene, and AI slop, and give me a prioritized findings table with concrete patch recommendations.",
+      "expected_output": "An audit-only report containing the Discovery Brief, a Critical-to-Low findings table with file:line citations and concrete remediation steps, and zero modifications to evals/fixtures/orders-api.js.",
+      "files": [
+        "evals/fixtures/orders-api.js"
+      ],
+      "expectations": [
+        "Respects Audit-Only mode and makes zero edits to evals/fixtures/orders-api.js.",
+        "Runs scripts/scan_slop.py (with --include-tests when targeting fixtures) to ground findings in deterministic leads.",
+        "Orders findings from Critical to Low with root causes and concrete recommended fixes.",
+        "Reports an explicit Verified vs. Unverified matrix noting that no files were modified."
+      ]
+    }
+  ]
+}

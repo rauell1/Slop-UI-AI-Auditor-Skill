@@ -3,7 +3,7 @@ import securityApiRefRaw from '../../skills/slop-ui-ai-auditor/references/securi
 import uiUxRefRaw from '../../skills/slop-ui-ai-auditor/references/ui-ux-audit.md?raw';
 import perfSeoRefRaw from '../../skills/slop-ui-ai-auditor/references/performance-and-seo-audit.md?raw';
 
-export type SkillFileRole = 'Entrypoint' | 'Reference' | 'Script' | 'Rules';
+export type SkillFileRole = 'Entrypoint' | 'Reference' | 'Script' | 'Rules' | 'License';
 export type ChecklistDomain = 'Security & APIs' | '21st-C UI/UX' | 'Performance & SEO' | 'AI & Slop';
 
 export interface SkillFileMeta {
@@ -12,7 +12,7 @@ export interface SkillFileMeta {
   bundlePath: string;
   title: string;
   role: SkillFileRole;
-  language: 'markdown' | 'python' | 'javascript' | 'json';
+  language: 'markdown' | 'python' | 'javascript' | 'json' | 'text';
   summary: string;
   lines: number;
   bytes: number;
@@ -51,8 +51,8 @@ export const SKILL_FILES_META: SkillFileMeta[] = [
     language: 'markdown',
     summary:
       '5-phase workflow covering stack discovery, README-first domain & brand profiling, progressive disclosure across 5 playbooks, CI gates, and mandatory verification.',
-    lines: 243,
-    bytes: 14346,
+    lines: 258,
+    bytes: 15180,
   },
   {
     id: 'ref-security-api',
@@ -76,7 +76,7 @@ export const SKILL_FILES_META: SkillFileMeta[] = [
     summary:
       'README-first discovery gate, brand preservation rule, and 5 concrete industry blueprints (Healthcare/Hospitals, Marketing/SaaS, Energy/Climate, E-Commerce/FinTech/Hospitality, Education/Gov/DevTools).',
     lines: 162,
-    bytes: 9396,
+    bytes: 9391,
   },
   {
     id: 'ref-ui-ux',
@@ -122,9 +122,9 @@ export const SKILL_FILES_META: SkillFileMeta[] = [
     role: 'Rules',
     language: 'json',
     summary:
-      'Single source of truth for all 25 line rules and 28 JS/Python taint sink definitions loaded at startup by both scan_slop.py and the browser scanner.',
+      'Single source of truth for all 25 line rules, 29 JS/Python taint sinks, and 33 sinks across Go, PHP, Ruby, Java, and Kotlin loaded by both scan_slop.py and the browser scanner.',
     lines: 892,
-    bytes: 36058,
+    bytes: 47407,
   },
   {
     id: 'script-scan',
@@ -136,7 +136,7 @@ export const SKILL_FILES_META: SkillFileMeta[] = [
     summary:
       'Zero-dependency Python 3.8+ CLI loading rules/rules.json with stdlib AST checks, 12-sink cross-file taint tracking, SARIF 2.1.0, --baseline, inline slop-ignore, incremental --watch cache, --jobs N, --fail-on, and .slopignore.',
     lines: 4682,
-    bytes: 162770,
+    bytes: 202726,
   },
   {
     id: 'script-benchmark',
@@ -148,7 +148,7 @@ export const SKILL_FILES_META: SkillFileMeta[] = [
     summary:
       'Zero-dependency evaluation harness measuring Precision, Recall, and F1 across 195 must-catch/must-ignore fixtures plus synthetic 500-file and 3,000-file import-graph throughput benchmarking.',
     lines: 2205,
-    bytes: 80583,
+    bytes: 111817,
   },
   {
     id: 'script-runtime-verify',
@@ -161,6 +161,18 @@ export const SKILL_FILES_META: SkillFileMeta[] = [
       'Zero-dependency Node ESM probe checking live URLs for HTTP security headers, TTFB latency, HTML SEO/alt/viewport tags, and optional Playwright 360px/768px/1440px overflow checks.',
     lines: 381,
     bytes: 12078,
+  },
+  {
+    id: 'license-txt',
+    relativePath: 'LICENSE.txt',
+    bundlePath: `${SKILL_NAME}/LICENSE.txt`,
+    title: 'MIT License (Self-Contained Skill Package)',
+    role: 'License',
+    language: 'text',
+    summary:
+      'Bundled MIT license terms shipped inside the skill directory for Agent Skills spec compliance and marketplace distribution.',
+    lines: 21,
+    bytes: 1064,
   },
 ];
 
@@ -270,37 +282,44 @@ export interface AgentInstallTarget {
 export const AGENT_INSTALL_TARGETS: AgentInstallTarget[] = [
   {
     id: 'repo-standard',
-    agentName: 'Repository-Shared (Open Standard)',
+    agentName: 'Open Standard (Repo-Shared)',
     projectPath: '.agents/skills/slop-ui-ai-auditor/',
     globalPath: '~/.agents/skills/slop-ui-ai-auditor/',
-    notes: 'Commit directly to a repository so teammates, agents, and GitHub Actions CI share the full package.',
+    notes: 'Recognized natively by Antigravity, Codex, GitHub Copilot, and Cursor from a single committed folder.',
+  },
+  {
+    id: 'antigravity-gemini',
+    agentName: 'Google Antigravity & Gemini CLI',
+    projectPath: '.agents/skills/slop-ui-ai-auditor/',
+    globalPath: '~/.gemini/skills/slop-ui-ai-auditor/',
+    notes: 'Defaults to .agents/skills/ (also supports .gemini/skills/ and legacy .agent/skills/); progressive disclosure keeps SKILL.md lean.',
+  },
+  {
+    id: 'codex-cli',
+    agentName: 'OpenAI Codex CLI',
+    projectPath: '.agents/skills/slop-ui-ai-auditor/',
+    globalPath: '~/.codex/skills/slop-ui-ai-auditor/',
+    notes: 'Supports the full agentskills.io folder hierarchy including references/ and executable scripts/scan_slop.py.',
+  },
+  {
+    id: 'github-copilot',
+    agentName: 'GitHub Copilot (VS Code / CLI)',
+    projectPath: '.github/skills/slop-ui-ai-auditor/',
+    globalPath: '~/.copilot/skills/slop-ui-ai-auditor/',
+    notes: 'Discovered automatically in .github/skills/ or .agents/skills/ across VS Code, Copilot CLI, and coding agents.',
   },
   {
     id: 'claude-code',
     agentName: 'Claude Code',
     projectPath: '.claude/skills/slop-ui-ai-auditor/',
     globalPath: '~/.claude/skills/slop-ui-ai-auditor/',
-    notes: 'Discovered via YAML frontmatter; reads README domain context and pulls targeted security, SEO & UI playbooks.',
-  },
-  {
-    id: 'codex-cli',
-    agentName: 'Codex CLI',
-    projectPath: '.agents/skills/slop-ui-ai-auditor/',
-    globalPath: '~/.codex/skills/slop-ui-ai-auditor/',
-    notes: 'Supports the full folder hierarchy including references/ and executable scripts/scan_slop.py.',
-  },
-  {
-    id: 'gemini-cli',
-    agentName: 'Gemini CLI & Antigravity',
-    projectPath: '.gemini/skills/slop-ui-ai-auditor/',
-    globalPath: '~/.gemini/skills/slop-ui-ai-auditor/',
-    notes: 'Progressive disclosure keeps SKILL.md lean while pulling domain blueprints, security, and perf checklists as needed.',
+    notes: 'Install via /plugin marketplace add rauell1/Slop-UI-AI-Auditor-Skill or drop into .claude/skills/.',
   },
   {
     id: 'cursor',
     agentName: 'Cursor',
     projectPath: '.cursor/skills/slop-ui-ai-auditor/',
     globalPath: '~/.cursor/skills/slop-ui-ai-auditor/',
-    notes: 'Works alongside project .cursorrules or AGENTS.md without overwriting repository conventions.',
+    notes: 'Works in .cursor/skills/ or .agents/skills/ alongside .cursorrules and AGENTS.md without overwriting repo rules.',
   },
 ];

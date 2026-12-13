@@ -1,0 +1,21 @@
+{
+  "name": "slop-ui-ai-auditor",
+  "owner": {
+    "name": "rauell1"
+  },
+  "metadata": {
+    "description": "Agent Skill and zero-dependency pre-scanner for auditing AI-built apps for security holes, AI slop, SEO, and 21st-century UI/UX.",
+    "version": "1.2.0"
+  },
+  "plugins": [
+    {
+      "name": "slop-ui-ai-auditor",
+      "description": "Full-stack codebase auditor, security hardener, performance and SEO reviewer, and README-first UI/UX design upgrader with zero-dependency static taint scanning.",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/slop-ui-ai-auditor"
+      ]
+    }
+  ]
+}
