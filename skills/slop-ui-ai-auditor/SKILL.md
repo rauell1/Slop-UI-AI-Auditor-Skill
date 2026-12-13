@@ -17,7 +17,7 @@ compatibility: >
   viewport overflow checks.
 metadata:
   author: rauell1
-  version: "1.2.0"
+  version: "1.3.0"
   repository: https://github.com/rauell1/Slop-UI-AI-Auditor-Skill
   homepage: https://github.com/rauell1/Slop-UI-AI-Auditor-Skill
 ---
