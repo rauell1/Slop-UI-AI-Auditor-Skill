@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Pattern, Set, Tuple
 
 # Release version; kept equal to package.json "version" (checked by tests/test_version.py).
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 IGNORED_DIRS = {
     ".git",

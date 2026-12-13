@@ -8,7 +8,7 @@ The fixture benchmarks in this repository score 100 percent, but the same people
 - **Scoring.** A test case counts as flagged when a tool reports a finding in that test case's file with the same CWE. `tests/accuracy/suites.json` maps this scanner's rule ids and Bandit's test ids to CWEs; Semgrep findings carry their own CWE metadata.
 - **Score.** For each category: true positive rate minus false positive rate, the OWASP Benchmark score. 0 is no better than guessing (or flagging everything), 100 is perfect.
 - **Coverage.** Categories a tool has no rule for are listed as not covered and left out of its average, so a tool is not punished for scope it never claimed. Read the average together with the coverage.
-- **Tools compared.** This scanner (v1.2.0 plus the fixes on this branch), Bandit 1.9.4 with default settings, and Semgrep 1.189.0 with the free community rules from semgrep/semgrep-rules at commit 8eb1ac1 (the `python` and `java` folders). Semgrep's paid rules and cross-file analysis were not used.
+- **Tools compared.** This scanner (v1.3.0), Bandit 1.9.4 with default settings, and Semgrep 1.189.0 with the free community rules from semgrep/semgrep-rules at commit 8eb1ac1 (the `python` and `java` folders). Semgrep's paid rules and cross-file analysis were not used.
 - **Measured on** 2026-12-13.
 
 Reproduce with:
