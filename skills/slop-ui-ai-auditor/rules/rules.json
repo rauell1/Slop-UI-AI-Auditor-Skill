@@ -343,7 +343,7 @@
         "category": "Security & API",
         "message": "CORS header echoes the request Origin{via}; check it against an explicit allowlist first",
         "remediation": "Compare the Origin against an explicit allowlist before echoing it, and never combine reflection with credentials.",
-        "pattern": "\\.(?:setHeader|header|set)\\s*\\(\\s*[\"'`]Access-Control-Allow-Origin[\"'`]\\s*,",
+        "pattern": "(?:\\.(?:setHeader|header)|(?<![\\w$])(?:res|reply|ctx|response)\\.set)\\s*\\(\\s*[\"'`]Access-Control-Allow-Origin[\"'`]\\s*,",
         "flags": "i",
         "first_arg_only": true,
         "until_eol": false
@@ -439,7 +439,7 @@
         "category": "Security & API",
         "message": "NoSQL query filter uses unvalidated request input{via} (NoSQL injection); pick and coerce explicit fields",
         "remediation": "Explicitly pick and coerce filter fields (`String(...)`, `ObjectId(...)`) instead of passing raw request objects.",
-        "pattern": "\\.(?:find|findOne|findOneAndUpdate|updateOne|updateMany|deleteOne|deleteMany)\\s*\\(",
+        "pattern": "(?<![Ss]ervice)(?<!\\bthis)\\.(?:find|findOne|findOneAndUpdate|updateOne|updateMany|deleteOne|deleteMany)\\s*\\(",
         "flags": "",
         "first_arg_only": true,
         "until_eol": false,
@@ -452,7 +452,7 @@
         "category": "Security & API",
         "message": "Response header name comes from request input{via} (header injection); validate against an explicit allowlist",
         "remediation": "Validate header names against an explicit allowlist rather than reading them from request input.",
-        "pattern": "\\.(?:setHeader|header|set)\\s*\\((?!\\s*[\"'`]Access-Control-Allow-Origin[\"'`]\\s*,)",
+        "pattern": "(?:\\.(?:setHeader|header)|(?<![\\w$])(?:res|reply|ctx|response)\\.set)\\s*\\((?!\\s*[\"'`]Access-Control-Allow-Origin[\"'`]\\s*,)",
         "flags": "i",
         "first_arg_only": true,
         "until_eol": false
@@ -463,7 +463,7 @@
         "category": "Security & API",
         "message": "Sensitive response header (`Set-Cookie` or `Location`) value comes from request input{via}; validate cookie attributes or redirect targets",
         "remediation": "Validate redirect targets and cookie attributes against a strict allowlist before writing Set-Cookie or Location headers.",
-        "pattern": "\\.(?:setHeader|header|set)\\s*\\(\\s*[\"'`](?:Set-Cookie|Location)[\"'`]\\s*,",
+        "pattern": "(?:\\.(?:setHeader|header)|(?<![\\w$])(?:res|reply|ctx|response)\\.set)\\s*\\(\\s*[\"'`](?:Set-Cookie|Location)[\"'`]\\s*,",
         "flags": "i",
         "first_arg_only": false,
         "until_eol": false
@@ -474,7 +474,7 @@
         "category": "Security & API",
         "message": "Response header value trusts client-supplied request input{via}; validate client values before echoing them in response headers",
         "remediation": "Avoid trusting unvalidated client-supplied values in response headers; validate or allowlist expected formats first.",
-        "pattern": "\\.(?:setHeader|header|set)\\s*\\((?!\\s*[\"'`](?:Access-Control-Allow-Origin|Set-Cookie|Location)[\"'`]\\s*,)",
+        "pattern": "(?:\\.(?:setHeader|header)|(?<![\\w$])(?:res|reply|ctx|response)\\.set)\\s*\\((?!\\s*[\"'`](?:Access-Control-Allow-Origin|Set-Cookie|Location)[\"'`]\\s*,)",
         "flags": "i",
         "first_arg_only": false,
         "until_eol": false

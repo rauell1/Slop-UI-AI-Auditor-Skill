@@ -22,6 +22,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- False positives found by reviewing scans of nestjs/nest (128 findings down to 75, with no real
+  issue lost) and vercel/commerce:
+  - `header-injection-user-input` only treats `.set()` as a header write on `res`, `reply`, `ctx`
+    or `response`, so `Map.set()` and cache writes are no longer reported.
+  - `nosql-injection-user-input` skips `someService.findOne(...)` and `this.findOne(...)`: those
+    are application methods, not database drivers.
+  - An empty `catch` block whose comment explains why the error is ignored is no longer reported
+    as `multiline-silent-catch`.
+  - `duplicate-filename` only fires when the file it seems to copy sits next to it
+    (`Button-old.tsx` beside `Button.tsx`), so names such as `new-recipe.input.ts`,
+    `copy-misc.ts` or versioned `api_v2.js` beside `api_v1.js` are no longer reported.
+  - The web workbench now shows the same `duplicate-filename` snippet (the file name) as the CLI.
 - Python file access through `codecs.open`, `io.open`, `os.open` and `pathlib.Path` with request
   input is now reported as path traversal, and `flask.redirect(...)` written with the module name is
   reported as an open redirect. Both gaps were found by the accuracy run.
