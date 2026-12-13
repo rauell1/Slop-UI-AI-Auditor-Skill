@@ -510,7 +510,7 @@
         "category": "Security & API",
         "message": "Filesystem path comes from request input{via}; resolve and confine it to an allowed base directory",
         "remediation": "Resolve the path, confirm it stays inside an allowed base directory, and reject `..` segments and absolute paths.",
-        "pattern": "(?<![\\w.])(?:open|send_file|FileResponse|os\\.path\\.join|os\\.remove|os\\.unlink|os\\.listdir|shutil\\.\\w+|Path)\\s*\\(",
+        "pattern": "(?<![\\w.])(?:(?:codecs|io|os|pathlib)\\.)?(?:open|Path)\\s*\\(|(?<![\\w.])(?:send_file|FileResponse|os\\.path\\.join|os\\.remove|os\\.unlink|os\\.listdir|shutil\\.\\w+)\\s*\\(",
         "flags": "",
         "first_arg_only": false,
         "until_eol": false
@@ -544,7 +544,7 @@
         "category": "Security & API",
         "message": "Redirect target comes from request input{via} (open redirect); allow only relative paths or known hosts",
         "remediation": "Redirect only to relative paths or to hosts on an explicit allowlist.",
-        "pattern": "(?<![\\w.])(?:redirect|RedirectResponse|HttpResponseRedirect)\\s*\\(",
+        "pattern": "(?<![\\w.])(?:(?:flask|shortcuts|responses)\\.)?(?:redirect|RedirectResponse|HttpResponseRedirect)\\s*\\(",
         "flags": "",
         "first_arg_only": false,
         "until_eol": false,

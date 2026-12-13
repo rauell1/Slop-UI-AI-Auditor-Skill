@@ -1,0 +1,72 @@
+{
+  "owasp-benchmark-python": {
+    "cmdi": {
+      "tp": 7,
+      "fn": 6,
+      "fp": 7,
+      "tn": 0
+    },
+    "codeinj": {
+      "tp": 20,
+      "fn": 0,
+      "fp": 33,
+      "tn": 0
+    },
+    "deserialization": {
+      "tp": 18,
+      "fn": 0,
+      "fp": 12,
+      "tn": 24
+    },
+    "pathtraver": {
+      "tp": 26,
+      "fn": 39,
+      "fp": 23,
+      "tn": 80
+    },
+    "redirect": {
+      "tp": 9,
+      "fn": 4,
+      "fp": 8,
+      "tn": 13
+    },
+    "sqli": {
+      "tp": 5,
+      "fn": 0,
+      "fp": 0,
+      "tn": 11
+    },
+    "xss": {
+      "tp": 0,
+      "fn": 31,
+      "fp": 0,
+      "tn": 58
+    }
+  },
+  "owasp-benchmark-java": {
+    "cmdi": {
+      "tp": 4,
+      "fn": 122,
+      "fp": 0,
+      "tn": 125
+    },
+    "pathtraver": {
+      "tp": 2,
+      "fn": 131,
+      "fp": 2,
+      "tn": 133
+    },
+    "sqli": {
+      "tp": 52,
+      "fn": 220,
+      "fp": 36,
+      "tn": 196
+    },
+    "xss": {
+      "tp": 53,
+      "fn": 193,
+      "fp": 27,
+      "tn": 182
+    }
+  }
+}

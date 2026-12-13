@@ -45,7 +45,7 @@ The AI review workflow in `SKILL.md` and the `references/` playbooks work on any
 | **Go, PHP, Ruby, Java, Kotlin** | Line rules plus same-function request-input taint into SQL, command, file path, redirect, SSRF and XSS sinks |
 | **C#, Rust** | Generic line rules only (secrets, TODO stubs, placeholder copy) |
 
-Known limits: the taint engine is pattern and line based rather than a full parser. Taint in Go, PHP, Ruby, Java and Kotlin stays inside one function, so input passed to a helper in another function or file is not followed. Findings in test, fixture and example folders are lowered to low severity unless you pass `--include-tests`. Large Python monorepos such as Django take close to a minute to scan. See [docs/RULES.md](docs/RULES.md) for every rule.
+Known limits: the taint engine is pattern and line based rather than a full parser. Taint in Go, PHP, Ruby, Java and Kotlin stays inside one function, so input passed to a helper in another function or file is not followed. Findings in test, fixture and example folders are lowered to low severity unless you pass `--include-tests`. Large Python monorepos such as Django take close to a minute to scan. How accurate is it? On the OWASP Benchmark, labeled test suites the rules were never tuned on, the security rules average a score of 24 out of 100 on Python (ahead of Bandit and the free Semgrep rules) but only 4 on Java (far behind Semgrep). Read [docs/ACCURACY.md](docs/ACCURACY.md) before relying on it as a security scanner: it is a fast first pass, not a replacement for one. Large reports group low-impact quality findings (TODOs, silent excepts, missing meta tags) to a few examples per rule; pass `--all-findings` to list them all. See [docs/RULES.md](docs/RULES.md) for every rule.
 
 ---
 
@@ -78,7 +78,7 @@ skills/slop-ui-ai-auditor/
 │   └── rules.json                          # Single source of truth for line rules and JS/Python taint sinks
 ├── scripts/
 │   ├── scan_slop.py                        # Zero-dep Python 3.8+ AST, multi-line & cross-file taint pre-scanner (SARIF/baseline/watch/jobs)
-│   ├── benchmark_scanner.py                # Automated Precision/Recall/F1 suite (195 fixtures) + 3,000-file graph throughput benchmark
+│   ├── benchmark_scanner.py                # Automated Precision/Recall/F1 suite (199 fixtures) + 3,000-file graph throughput benchmark
 │   └── verify_runtime.mjs                  # Zero-dep Node 18+ HTTP header, SEO, TTFB & optional Playwright verifier
 └── evals/
     ├── trigger-evals.json                  # 20 balanced should-trigger / should-not-trigger agent prompts
@@ -94,7 +94,7 @@ skills/slop-ui-ai-auditor/
 - **Domain Blueprints & README Auto-Detector:** Paste or upload a project's `README.md` to automatically detect the matching industry blueprint, extract existing CSS brand colors, inspect typography/palette/UX structures, and send presets straight to the Prompt Builder.
 - **4-Domain Interactive Audit Checklist:** Searchable, filterable checklists parsed directly from the reference playbooks (`Security & APIs`, `21st-C UI/UX`, `Performance & SEO`, `AI & Slop`) with local progress persistence and Markdown sign-off export.
 - **Real-Time Security, SEO & Slop Scanner:** Audit single snippets, connect a local project folder with **Live Folder Watch** (auto-re-scans whenever you save files in your editor), or paste any **public GitHub repository URL** to scan live metadata (including missing GitHub About/Topics checks), inspect clickable cross-file taint traces (`source` -> `call` -> `return` -> `sink`) with jump-to-line viewing, review inline `slop-ignore` suppressions, auto-detect industry/brand tokens, and export `.md` or `.json` reports. Scanning runs in a Web Worker with per-batch progress and a Cancel button, so a 3,000-file folder never freezes the page. The findings panel exports **JSON**, **SARIF 2.1.0** and a **baseline** in exactly the formats `scan_slop.py` writes (checked in CI by `scripts/export-parity.ts`), and **Load baseline** hides findings already listed in a CLI or browser baseline file.
-- **Benchmarks & Eval Suite:** Run live Precision, Recall, F1 (184 browser fixtures / 195 Python fixtures), and synthetic throughput benchmarks in the browser or via CLI (`benchmark_scanner.py`), and verify live web apps with `verify_runtime.mjs`.
+- **Benchmarks & Eval Suite:** Run live Precision, Recall, F1 (188 browser fixtures / 199 Python fixtures), and synthetic throughput benchmarks in the browser or via CLI (`benchmark_scanner.py`), and verify live web apps with `verify_runtime.mjs`.
 - **Prompt Builder & GitHub Actions CI Generator:** Generate tailored prompts for any stack/domain and copy ready-to-use GitHub Actions PR workflows (`--fail-on high|critical`, SARIF upload) plus `.slopignore` configs.
 - **Light & Dark Theme Support:** Built-in appearance switcher with full contrast parity across every view.
 
@@ -143,10 +143,13 @@ python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --changed-since origin/
 # Keep full severity for findings in tests and examples
 python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --include-tests
 
+# List every finding instead of grouping low-impact rules that fire more than 25 times
+python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --all-findings
+
 # Real-time watch mode (incremental per-file & reverse-importer cache with +new / -resolved deltas)
 python3 skills/slop-ui-ai-auditor/scripts/scan_slop.py . --watch --interval 2
 
-# Automated Precision / Recall / F1 suite (195 fixtures) & 3,000-file import graph benchmark
+# Automated Precision / Recall / F1 suite (199 fixtures) & 3,000-file import graph benchmark
 python3 skills/slop-ui-ai-auditor/scripts/benchmark_scanner.py --scale-files 500
 
 # Live runtime verification (HTTP security headers, SEO, TTFB, optional Playwright overflow)
@@ -188,6 +191,7 @@ jobs:
 | `fail-on` | `high` | Fail when a finding meets or exceeds this severity (`none`, `critical`, `high`, `medium`, `low`) |
 | `baseline` | none | Baseline JSON from `--write-baseline`; its findings are not reported |
 | `changed-since` | pull request base SHA | Only report findings in files changed since this ref; `none` reports findings in every file |
+| `all-findings` | `false` | Report every finding instead of grouping low-impact rules that fire more than 25 times (the gate counts them all either way) |
 | `upload-sarif` | `true` | Upload `slop.sarif` to code scanning (needs `security-events: write`) |
 
 The action also outputs `sarif-file` and `exit-code`. `.github/workflows/self-test.yml` runs it against `tests/action-fixture/` on every pull request.
@@ -229,10 +233,10 @@ npm run lint
 # Production build
 npm run build
 
-# Scanner accuracy and throughput benchmark (Python: 195 fixtures)
+# Scanner accuracy and throughput benchmark (Python: 199 fixtures)
 npm run bench
 
-# Browser scanner benchmark (TypeScript: 184 fixtures)
+# Browser scanner benchmark (TypeScript: 188 fixtures)
 npm run bench:web
 
 # Shared rules.json sync check (verifies V8 regex compilation and TS/Python rule parity)

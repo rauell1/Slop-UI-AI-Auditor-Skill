@@ -1913,6 +1913,42 @@ FIXTURES: List[FixtureCase] = [
         content='from flask import request\n\n\ndef download():\n    name = request.view_args["name"]\n    return open("/srv/files/" + name).read()\n',
         description='A Flask request.view_args value used in open() is path traversal',
     ),
+    FixtureCase(
+        case_id='py-codecs-open-request',
+        category='Security & API',
+        kind='must_catch',
+        filename='app/files.py',
+        expected_rule='path-traversal-user-input',
+        content="import codecs\nfrom flask import request\n\n@app.route('/read')\ndef read():\n    name = request.args.get('name')\n    fh = codecs.open(f'/srv/data/{name}', 'r', 'utf-8')\n    return fh.read()\n",
+        description='Flags codecs.open on a path built from request input',
+    ),
+    FixtureCase(
+        case_id='py-codecs-open-constant',
+        category='Security & API',
+        kind='must_ignore',
+        filename='app/notes.py',
+        expected_rule=None,
+        content="import codecs\nfrom flask import request\n\n@app.route('/notes')\ndef notes():\n    page = request.args.get('page')\n    fh = codecs.open('/srv/data/notes.txt', 'r', 'utf-8')\n    return {'page': page, 'body': fh.read()}\n",
+        description='Ignores codecs.open on a constant path even when the handler reads request input',
+    ),
+    FixtureCase(
+        case_id='py-flask-module-redirect',
+        category='Security & API',
+        kind='must_catch',
+        filename='app/go.py',
+        expected_rule='open-redirect-user-input',
+        content="import flask\nfrom flask import request\n\n@app.route('/go')\ndef go():\n    target = request.args.get('next')\n    return flask.redirect(target)\n",
+        description='Flags flask.redirect called with a request value',
+    ),
+    FixtureCase(
+        case_id='py-flask-module-redirect-url-for',
+        category='Security & API',
+        kind='must_ignore',
+        filename='app/home.py',
+        expected_rule=None,
+        content="import flask\nfrom flask import request\n\n@app.route('/home')\ndef home():\n    tab = request.args.get('tab')\n    return flask.redirect(flask.url_for('index'))\n",
+        description='Ignores flask.redirect to url_for even when the handler reads request input',
+    ),
 ]
 
 

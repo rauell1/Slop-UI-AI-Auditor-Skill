@@ -78,6 +78,20 @@ jobs:
       - name: Findings per rule on pinned real-world repositories match tests/corpus/expected.json
         run: python3 scripts/update_corpus_snapshot.py --check
 
+  accuracy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: .corpus/accuracy
+          key: accuracy-${{ hashFiles('tests/accuracy/suites.json') }}
+      - name: Scores on the OWASP Benchmark suites match tests/accuracy/expected.json
+        run: python3 scripts/accuracy.py --check
+
   runtime:
     runs-on: ubuntu-latest
     steps:

@@ -7,6 +7,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Accuracy measurement on outside test suites the rules were never tuned on: `scripts/accuracy.py`
+  scores the scanner on the OWASP Benchmark for Python (1,230 labeled cases) and Java (2,740), and can
+  score Bandit and Semgrep on the same cases. Results and method are in docs/ACCURACY.md. A new CI job
+  fails when the counts in tests/accuracy/expected.json change.
+- Noise grouping in CLI reports: a low-impact quality rule (TODOs, silent excepts, missing meta tags
+  and similar) that fires more than 25 times keeps 5 examples and is summarized in a "Grouped
+  Low-Impact Findings" section and in `summary.grouped`. Security rules are never grouped, and the
+  `--fail-on` gate still counts every finding. `--all-findings` turns it off, `--group-threshold`
+  changes the limit, and the action has an `all-findings` input. On django/django the default report
+  drops from 893 to 272 findings.
+
+### Fixed
+
+- Python file access through `codecs.open`, `io.open`, `os.open` and `pathlib.Path` with request
+  input is now reported as path traversal, and `flask.redirect(...)` written with the module name is
+  reported as an open redirect. Both gaps were found by the accuracy run.
+
 ## [1.2.0] - 2026-12-12
 
 ### Added
