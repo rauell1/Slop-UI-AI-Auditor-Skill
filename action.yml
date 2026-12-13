@@ -22,6 +22,10 @@ inputs:
     description: Only report findings in files changed since this git ref. Defaults to the pull request base SHA on pull_request events. Set it to none to report findings in every file.
     required: false
     default: ''
+  all-findings:
+    description: Set to true to report every finding. By default, low-impact quality rules that fire more than 25 times are grouped to a few examples (the fail-on gate still counts them all).
+    required: false
+    default: 'false'
   upload-sarif:
     description: Upload the SARIF report to GitHub code scanning (needs the security-events write permission).
     required: false
@@ -48,12 +52,14 @@ runs:
         SCAN_PATH: ${{ inputs.path }}
         FAIL_ON: ${{ inputs.fail-on }}
         BASELINE: ${{ inputs.baseline }}
+        ALL_FINDINGS: ${{ inputs.all-findings }}
         CHANGED_SINCE: ${{ inputs.changed-since || github.event.pull_request.base.sha }}
         SCANNER: ${{ github.action_path }}/skills/slop-ui-ai-auditor/scripts/scan_slop.py
       run: |
         set +e
         args=("$SCAN_PATH" --format sarif --output slop.sarif --fail-on "$FAIL_ON")
         if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
+        if [ "$ALL_FINDINGS" = "true" ]; then args+=(--all-findings); fi
         if [ "$CHANGED_SINCE" = "none" ]; then CHANGED_SINCE=""; fi
         if [ -n "$CHANGED_SINCE" ]; then
           if [ "$(git -C "$SCAN_PATH" rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then

@@ -107,6 +107,15 @@ Action (`uses: rauell1/Slop-UI-AI-Auditor-Skill@v1`) that wraps these flags. Inl
 a non-empty reason: `// slop-ignore: <rule-id> <reason>` (JS/TS) or
 `# slop-ignore: <rule-id> <reason>` (Python).
 
+Reports group low-impact quality rules (TODOs, silent excepts, missing meta
+tags and similar) that fire more than 25 times down to 5 examples each; the
+"Grouped Low-Impact Findings" section gives the full counts. Pass
+`--all-findings` when you need every location. Findings in test and example
+paths are lowered to Low unless `--include-tests` is passed. Treat the scanner's
+security findings as leads to verify, not proof: on outside labeled suites it
+finds about half of the real Python issues it has rules for, with as many false
+alarms (see `docs/ACCURACY.md` in the source repository).
+
 The scanner loads its shared line rules and taint sinks from
 `rules/rules.json` (or `SLOP_RULES_JSON`; when the script is copied on its own it
 falls back to a built-in copy of the same rules and says so on stderr) and runs Python stdlib AST checks, comment-stripped

@@ -1,0 +1,44 @@
+{
+  "rule_cwe": {
+    "path-traversal-user-input": 22,
+    "shell-command-interpolation": 78,
+    "ast-py-subprocess-shell": 78,
+    "xss-user-input": 79,
+    "dangerous-html": 79,
+    "sql-injection-user-input": 89,
+    "ast-py-sql-injection": 89,
+    "code-eval-user-input": 94,
+    "ast-py-unsafe-eval-exec": 94,
+    "command-eval-sink": 94,
+    "ast-py-unsafe-pickle": 502,
+    "ast-py-unsafe-yaml": 502,
+    "open-redirect-user-input": 601,
+    "ssrf-user-controlled-url": 918
+  },
+  "bandit_cwe": {
+    "B608": 89,
+    "B602": 78, "B604": 78, "B605": 78, "B609": 78,
+    "B307": 94, "B102": 94,
+    "B301": 502, "B302": 502, "B506": 502,
+    "B701": 79, "B702": 79, "B703": 79, "B704": 79,
+    "B310": 918
+  },
+  "suites": [
+    {
+      "name": "owasp-benchmark-python",
+      "url": "https://github.com/OWASP-Benchmark/BenchmarkPython",
+      "sha": "f1291485808b66e20ddb6b01b10dc71b3df8c8ba",
+      "expected": "expectedresults-0.1.csv",
+      "testcode": "testcode",
+      "language": "python"
+    },
+    {
+      "name": "owasp-benchmark-java",
+      "url": "https://github.com/OWASP-Benchmark/BenchmarkJava",
+      "sha": "1357c9b0250a5d39558e1ded1dac609d63b18318",
+      "expected": "expectedresults-1.2.csv",
+      "testcode": "src/main/java/org/owasp/benchmark/testcode",
+      "language": "java"
+    }
+  ]
+}
