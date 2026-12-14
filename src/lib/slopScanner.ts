@@ -77,6 +77,7 @@ const IGNORED_PATH_SEGMENTS = new Set([
   'build',
   'out',
   '.next',
+  '.open-next',
   '.nuxt',
   '.svelte-kit',
   '.wrangler',
@@ -92,6 +93,20 @@ const IGNORED_PATH_SEGMENTS = new Set([
   'Pods',
   '.gradle',
 ]);
+
+// Class lists split over several lines (`cn("... outline-none ...", "focus-visible:ring-2 ...")`)
+// often put the focus ring on a neighbouring line of the same expression (scan_slop.py _focus_ring_nearby).
+const FOCUS_RING_RE = /focus-visible:|focus:ring|focus-within:ring/;
+const FOCUS_RING_WINDOW = 3;
+
+function focusRingNearby(lines: string[], lineNumber: number): boolean {
+  const lo = Math.max(0, lineNumber - 1 - FOCUS_RING_WINDOW);
+  const hi = Math.min(lines.length, lineNumber + FOCUS_RING_WINDOW);
+  for (let i = lo; i < hi; i += 1) {
+    if (i !== lineNumber - 1 && FOCUS_RING_RE.test(lines[i])) return true;
+  }
+  return false;
+}
 
 const SCANNABLE_EXTENSIONS = new Set([
   '.ts',
@@ -481,6 +496,7 @@ export function scanCodeSnippet(
         continue;
       }
       if (rule.pattern.test(rawLine)) {
+        if (rule.ruleId === 'focus-outline-removed' && focusRingNearby(lines, lineNumber)) continue;
         findings.push({
           id: `${filename}-${rule.ruleId}-${lineNumber}-${findings.length}`,
           file: filename,

@@ -7,6 +7,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- False positives found by scanning nine live Next.js projects (one project's SQL leads went from
+  250 to 5, and every lead left is a real dynamic identifier):
+  - `.open-next` (the OpenNext Cloudflare build output) is skipped like `.next`.
+  - `sql-string-interpolation` no longer reports tagged templates such as Drizzle `sql`, Prisma
+    `$queryRaw` / `$executeRaw` and postgres.js `tx`, which send their values as bound parameters.
+    `String.raw` and `dedent` templates are still reported.
+  - `command-eval-sink` no longer reports `execSync` called with a constant string, or `eval(...)`
+    method definitions in test doubles (`async eval(script, keys) {`).
+  - A path confinement check (`if (!resolved.startsWith(base + path.sep)) return`) now clears the
+    finding when the checked path was built from a variable or a function parameter, as in a
+    `resolveWithin(base, relative)` helper, not only when built directly from request input.
+  - `focus-outline-removed` accepts a focus ring within three lines (class lists split over
+    several lines of `cn(...)`) and also counts `focus-within:ring`.
+
 ## [1.3.0] - 2026-12-13
 
 ### Added

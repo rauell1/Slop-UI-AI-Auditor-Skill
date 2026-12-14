@@ -42,6 +42,7 @@ const SKIP_DIRS = new Set([
   'build',
   'out',
   '.next',
+  '.open-next',
   '.nuxt',
   '.svelte-kit',
   '.wrangler',
