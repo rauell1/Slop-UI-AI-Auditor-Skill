@@ -1736,6 +1736,8 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
     const wrapperOf = new Map<string, string>();
     const validatedVars = new Set<string>();
     const sourceLineOf = new Map<string, number>();
+    // Line of the assignment that last built each tainted value (`resolved = path.resolve(base, f)`).
+    const builtLineOf = new Map<string, number>();
     let fieldEntry = fieldsByRel.get(mod.rel);
     if (!fieldEntry) {
       const fields = new Map<string, number>();
@@ -1906,18 +1908,20 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
             tainted.delete(name);
             nosqlSafeVars.delete(name);
             validatedVars.add(name);
-            const built = sourceLineOf.get(name);
-            if (built === undefined) continue;
-            // A sink inside the expression that built the value is covered by the check too.
-            for (let h = hits.length - 1; h >= 0; h -= 1) {
-              const hit = hits[h];
-              if (hit.file === mod.rel && hit.line + 1 === built && GUARD_CLEARS_RULES.includes(hit.sink.ruleId)) {
-                hits.splice(h, 1);
+            // A sink inside the expression that built the value is covered by the check too, also when the
+            // value was built from a variable or a parameter holding the input (`p = path.resolve(base, f)`).
+            const builtLines = [...new Set([sourceLineOf.get(name), builtLineOf.get(name)].filter((v): v is number => v !== undefined))].sort((a, b) => a - b);
+            for (const built of builtLines) {
+              for (let h = hits.length - 1; h >= 0; h -= 1) {
+                const hit = hits[h];
+                if (hit.file === mod.rel && hit.line + 1 === built && GUARD_CLEARS_RULES.includes(hit.sink.ruleId)) {
+                  hits.splice(h, 1);
+                }
               }
-            }
-            if (!inFunction) {
-              if (!cleared.has(mod.rel)) cleared.set(mod.rel, new Set());
-              for (const rid of GUARD_CLEARS_RULES) cleared.get(mod.rel)!.add(`${built}:${rid}`);
+              if (!inFunction) {
+                if (!cleared.has(mod.rel)) cleared.set(mod.rel, new Set());
+                for (const rid of GUARD_CLEARS_RULES) cleared.get(mod.rel)!.add(`${built}:${rid}`);
+              }
             }
           }
         }
@@ -2164,6 +2168,8 @@ export function analyzeRepositoryTaint(files: { path: string; content: string }[
                 }
               }
             }
+            if (REQUEST_SOURCE_RE.test(rhs) || [...tainted.keys()].some((o) => o !== t && nameRe(o).test(rhs))) builtLineOf.set(t, curLine);
+            else builtLineOf.delete(t);
             if (RESOLVED_PATH_RE.test(rhs)) resolvedVars.add(t);
             else resolvedVars.delete(t);
             const wm = URL_WRAPPER_RE.exec(rhs);

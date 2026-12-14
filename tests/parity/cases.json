@@ -955,5 +955,37 @@
     "files": {
       "app/files.py": "from flask import request\n\n\ndef download():\n    name = request.view_args[\"name\"]\n    return open(\"/srv/files/\" + name).read()\n"
     }
+  },
+  {
+    "name": "guard-param-confined",
+    "files": {
+      "src/fs.ts": "import path from 'node:path';\nexport function resolveWithin(baseDir: string, rel: unknown): string | null {\n  const relative = String(rel ?? '');\n  const base = path.resolve(baseDir);\n  const resolved = path.resolve(base, relative);\n  if (resolved !== base && !resolved.startsWith(base + path.sep)) return null;\n  return resolved;\n}\n",
+      "src/route.ts": "import { resolveWithin } from './fs';\nexport function handle(req: any) {\n  return resolveWithin('/data', req.query.f);\n}\n"
+    }
+  },
+  {
+    "name": "guard-derived-var-confined",
+    "files": {
+      "src/a.ts": "import path from 'node:path';\nimport fs from 'node:fs';\nexport function handler(req: any, res: any) {\n  const f = req.query.f;\n  const base = path.resolve('/data');\n  const resolved = path.resolve(base, f);\n  if (!resolved.startsWith(base + path.sep)) return res.status(400).end();\n  res.send(fs.readFileSync(resolved));\n}\n"
+    }
+  },
+  {
+    "name": "sql-tagged-templates",
+    "files": {
+      "src/db.ts": "export async function q(db: any, sql: any, tx: any, id: string) {\n  await db.execute(sql`SELECT id FROM users WHERE id = ${id}`);\n  await db.$executeRaw`DELETE FROM sessions WHERE user_id = ${id}`;\n  await tx`INSERT INTO audit(user_id) VALUES(${id})`;\n  return db.$queryRaw`SELECT * FROM t WHERE id = ${id}`;\n}\n"
+    }
+  },
+  {
+    "name": "exec-constant-and-eval-method",
+    "files": {
+      "scripts/x.mjs": "import { execSync } from 'node:child_process';\nexport const head = execSync('git rev-parse HEAD', { encoding: 'utf8' });\nexport const st = execSync(\"git status --porcelain\");\n",
+      "src/redis.test.ts": "export const fake = {\n  async eval(script: string, keys: string[]) {\n    return keys.length;\n  },\n};\n"
+    }
+  },
+  {
+    "name": "focus-ring-nearby-lines",
+    "files": {
+      "src/input.tsx": "export function Input({ className }: { className?: string }) {\n  return (\n    <input\n      className={cn(\n        'flex h-9 w-full rounded-md border outline-none',\n        'focus-visible:ring-2 focus-visible:ring-ring',\n        className\n      )}\n    />\n  );\n}\n"
+    }
   }
 ]

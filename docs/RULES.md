@@ -495,7 +495,7 @@ No benchmark fixture yet.
 
 **What it detects**
 
-- Focus outline removed without obvious `:focus-visible` or `focus:ring` replacement on same line
+- Focus outline removed without obvious `:focus-visible` or `focus:ring` replacement on the same or nearby lines
 
 **How to fix**
 
